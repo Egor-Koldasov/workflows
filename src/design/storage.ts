@@ -52,6 +52,7 @@ export namespace LlmLoopStorage {
     apiItemToLlmChatItem: (
       apiItem: LlmProviderApiItem<ApiItemData>,
     ) => LlmChatItem;
+    // TODO: Add a reverse convertor to switch different providers with incompatible APIs
     // buildLlmInputFromChatItems: (llmChatItems: LlmChatItem[]) => ApiInput;
   };
 }

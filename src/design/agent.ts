@@ -9,15 +9,15 @@ class NotImplemented extends Error {
 }
 
 export namespace LlmLoopProvider {
-  export type ProviderAdapter = {
+  export type ProviderAdapter<ApiResponse, ApiItemData> = {
+    storageAdapter: LlmLoopStorage.ProviderStorageAdapter<
+      ApiResponse,
+      ApiItemData
+    >;
     executeLlmRequest: (
-      thread: LlmLoopIo.Thread,
-      llmRequest: LlmLoop.FinalInput,
-    ) => Promise<LlmLoopProviderIo.Output>;
-    // executeLlmRequest: (
-    //   thread: LlmLoopIo.Thread,
-    //   llmRequest: LlmLoop.FinalInput,
-    // ) => Promise<LlmLoopStorage.LlmChatItem[]>;
+      prefix: LlmLoopStorage.LlmProviderApiItem<ApiItemData>[],
+      postfix: LlmLoop.AssembledInput,
+    ) => Promise<ApiResponse>;
   };
 }
 
@@ -109,10 +109,9 @@ export namespace LlmLoop {
     output: unknown;
   };
 
-  type InputPostfix = {
+  type InputUser = {
     userId: string;
     userRequests: LlmLoopIo.UserRequest[];
-    toolResults: ToolCallResult[];
   };
 
   export enum InputPrefixType {
@@ -120,22 +119,22 @@ export namespace LlmLoop {
     Continuation,
   }
 
-  type InputPrefixReset = {
+  type InputSystemReset = {
     type: InputPrefixType.Reset;
     systemPrompt: LlmLoopIo.Prompt;
   };
 
-  type InputPrefixContinuation = {
+  type InputSystemContinuation = {
     type: InputPrefixType.Continuation;
-    thread: LlmLoopIo.Thread;
     systemPromptUpdates: LlmLoopIo.Prompt;
+    toolResults: ToolCallResult[];
   };
 
-  type InputPrefix = InputPrefixReset | InputPrefixContinuation;
+  type InputSystem = InputSystemReset | InputSystemContinuation;
 
-  export type FinalInput = {
-    prefix: InputPrefix;
-    postfix: InputPostfix;
+  export type AssembledInput = {
+    system: InputSystem;
+    user: InputUser;
   };
 
   type IterationResult = {
@@ -155,14 +154,14 @@ export namespace LlmLoop {
     return [];
   };
 
-  const getPrefixReset = async (): Promise<InputPrefixReset> => ({
+  const getPrefixReset = async (): Promise<InputSystemReset> => ({
     type: InputPrefixType.Reset,
     systemPrompt: await getSystemPrompt(),
   });
 
   const getPrefixContinuation = async (
     thread: LlmLoopIo.Thread,
-  ): Promise<InputPrefixContinuation> => {
+  ): Promise<InputSystemContinuation> => {
     const systemPrompt = await getSystemPrompt();
     const lastSystemPrompt = await thread.getLastSystemPrompt();
 
@@ -180,7 +179,7 @@ export namespace LlmLoop {
 
   const assemblePrefix = async (
     thread: LlmLoopIo.Thread,
-  ): Promise<InputPrefix> => {
+  ): Promise<InputSystem> => {
     const prefix = !thread.isEmpty()
       ? await getPrefixContinuation(thread)
       : await getPrefixReset();
@@ -189,12 +188,12 @@ export namespace LlmLoop {
 
   const assembleNextLlmCall = async (
     thread: LlmLoopIo.Thread,
-    llmRequest: InputPostfix,
+    llmRequest: InputUser,
   ) => {
     const prefix = await assemblePrefix(thread);
-    const finalRequest: FinalInput = {
-      prefix,
-      postfix: llmRequest,
+    const finalRequest: AssembledInput = {
+      system: prefix,
+      user: llmRequest,
     };
 
     return finalRequest;
@@ -218,7 +217,7 @@ export namespace LlmLoop {
       await executeToolCalls(toolCalls),
       await thread.readPendingUserMessages(),
     ]);
-    const llmRequest: InputPostfix = {
+    const llmRequest: InputUser = {
       userRequests: userMessagesFromQueue.map((queueItem) => queueItem.data),
       toolResults,
       userId,

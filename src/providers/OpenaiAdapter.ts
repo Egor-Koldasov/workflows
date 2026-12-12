@@ -31,7 +31,7 @@ const getLlmChatItemRoleFromApiItem = (
   }
 };
 
-const OpenaiLlmLoopStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
+const OpenaiStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
   OpenAI.Responses.Response,
   OpenaiResponsesApiItem
 > = {
@@ -49,23 +49,6 @@ const OpenaiLlmLoopStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
         providerApiData,
       };
     });
-    // .filter(
-    //   (
-    //     apiItem,
-    //   ): apiItem is typeof apiItem & {
-    //     providerApiData: NonNullable<(typeof apiItem)["providerApiData"]>;
-    //   } => {
-    //     if (!apiItem.providerApiData) {
-    //       traceError({
-    //         message: "Failed to parse an api item from the response",
-    //         apiItem,
-    //         apiResponse,
-    //       });
-    //       return false;
-    //     }
-    //     return true;
-    //   },
-    // );
   },
   apiItemToLlmChatItem(
     apiItem: LlmLoopStorage.LlmProviderApiItem<OpenaiResponsesApiItem>,
@@ -114,41 +97,50 @@ const OpenaiLlmLoopStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
   },
 };
 
-export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter {
+export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
+  OpenAI.Responses.Response,
+  OpenaiResponsesApiItem
+> {
   client: OpenAI;
-  ioAdapter: LlmLoopProviderIo.ProviderIoAdapter;
+  storageAdapter = OpenaiStorageAdapter;
 
-  constructor(ioAdapter: LlmLoopProviderIo.ProviderIoAdapter) {
+  constructor() {
     this.client = new OpenAI();
-    this.ioAdapter = ioAdapter;
   }
   async executeLlmRequest(
-    thread: LlmLoopIo.Thread,
-    llmRequest: LlmLoop.FinalInput,
-  ): Promise<LlmLoopProviderIo.Output> {
+    prefix: LlmLoopStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
+    postfix: LlmLoop.AssembledInput,
+  ): Promise<OpenAI.Responses.Response> {
     const input: ResponseInputItem[] = [];
-    const postfixMessages = llmRequest.postfix.userRequests.map(
+    for (const apiItem of prefix) {
+      const inputItem = toResponseInputItem(apiItem.providerApiData);
+      if (!inputItem) {
+        traceError({
+          message: "Failed to parse an api item from the provider data",
+          apiItem,
+        });
+        continue;
+      }
+      input.push(inputItem);
+    }
+
+    const postfixMessages = postfix.user.userRequests.map(
       (userMessage): ResponseInputItem => ({
         role: "user",
         content: userMessage.message,
       }),
     );
-    if (llmRequest.prefix.type === LlmLoop.InputPrefixType.Reset) {
+    if (postfix.system.type === LlmLoop.InputPrefixType.Reset) {
       input.push(
-        ...llmRequest.prefix.systemPrompt.map(
+        ...postfix.system.systemPrompt.map(
           (systemPromptItem): ResponseInputItem => ({
             role: "developer",
             content: systemPromptItem,
           }),
         ),
-        ...postfixMessages,
       );
-    } else {
-      const prevMessages = (
-        await llmRequest.prefix.thread.getLastOutput(this.ioAdapter)
-      ).getMessages();
-      input.push(...(prevMessages as ResponseInputItem[]), ...postfixMessages);
     }
+    input.push(...postfixMessages);
     console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutput = await this.client.responses.create({
       model: "gpt-6-luna",
@@ -159,8 +151,6 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter {
     //   input: [...input, ...openaiOutput.output],
     // });
     console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
-    const snapshot = this.ioAdapter.loadSnapshot(openaiOutput.output);
-    const output = snapshot.getLastOutput();
-    return output;
+    return openaiOutput;
   }
 }
