@@ -1,65 +1,54 @@
 import OpenAI from "openai";
-import {
-  LlmLoop,
-  LlmLoopIo,
-  LlmLoopProvider,
-  LlmLoopProviderIo,
-} from "../design/agent.ts";
-import { ResponseInputItem } from "openai/resources/responses/responses.mjs";
-import { LlmLoopStorage } from "../design/storage.ts";
 import { toResponseInputItem } from "openai/lib/responses/ResponseInputItems.mjs";
+import { ResponseInputItem } from "openai/resources/responses/responses.mjs";
+import { LlmLoop, LlmLoopProvider } from "../design/agent.ts";
+import { LlmLoopContentStorage } from "../design/storage.ts";
 import { traceError } from "../monitoring/traceError.ts";
 import { newUuid } from "../util/newUuid.ts";
 
-export type OpenaiResponsesApiItem = (
+export type OpenaiResponsesApiItem =
   | OpenAI.Responses.ResponseOutputItem
-  | OpenAI.Responses.ResponseInputItem
-) & {
-  id: string;
-};
+  | OpenAI.Responses.ResponseInputItem;
 
 const getLlmChatItemRoleFromApiItem = (
   apiRole: string,
-): LlmLoopStorage.LlmChatItemRole => {
+): LlmLoopContentStorage.LlmChatItemRole => {
   switch (apiRole) {
-    case LlmLoopStorage.LlmChatItemRole.Developer:
-    case LlmLoopStorage.LlmChatItemRole.User:
-    case LlmLoopStorage.LlmChatItemRole.Assistant:
+    case LlmLoopContentStorage.LlmChatItemRole.Developer:
+    case LlmLoopContentStorage.LlmChatItemRole.User:
+    case LlmLoopContentStorage.LlmChatItemRole.Assistant:
       return apiRole;
     default:
-      return LlmLoopStorage.LlmChatItemRole.Assistant;
+      return LlmLoopContentStorage.LlmChatItemRole.Assistant;
   }
 };
 
-const OpenaiStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
+const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
   OpenAI.Responses.Response,
   OpenaiResponsesApiItem
 > = {
   getApiItemsFromResponse(
     apiResponse: OpenAI.Responses.Response,
-  ): LlmLoopStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[] {
+  ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[] {
     return apiResponse.output.map((outputItem) => {
-      const providerApiData = { id: "", ...outputItem };
-      if (!providerApiData.id) {
-        providerApiData.id = newUuid();
-      }
       return {
+        id: outputItem.id || newUuid(),
         model: apiResponse.model,
-        providerApiName: LlmLoopStorage.ProviderApiName.OpenAiResponses,
-        providerApiData,
+        providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
+        providerApiData: outputItem,
       };
     });
   },
   apiItemToLlmChatItem(
-    apiItem: LlmLoopStorage.LlmProviderApiItem<OpenaiResponsesApiItem>,
-  ): LlmLoopStorage.LlmChatItem {
+    apiItem: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>,
+  ): LlmLoopContentStorage.LlmChatItem {
     switch (apiItem.providerApiData.type) {
       case "message":
         const content =
           typeof apiItem.providerApiData.content === "string"
             ? [
                 {
-                  type: LlmLoopStorage.LlmMessageContentType.Text,
+                  type: LlmLoopContentStorage.LlmMessageContentType.Text,
                   text: apiItem.providerApiData.content,
                 },
               ]
@@ -72,13 +61,13 @@ const OpenaiStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
                   text = contentItem.text;
                 }
                 return {
-                  type: LlmLoopStorage.LlmMessageContentType.Text,
+                  type: LlmLoopContentStorage.LlmMessageContentType.Text,
                   text,
                 };
               });
         return {
-          id: apiItem.providerApiData.id,
-          type: LlmLoopStorage.LlmChatItemType.Message,
+          id: apiItem.id,
+          type: LlmLoopContentStorage.LlmChatItemType.Message,
           role: getLlmChatItemRoleFromApiItem(apiItem.providerApiData.role),
           content,
         };
@@ -86,14 +75,60 @@ const OpenaiStorageAdapter: LlmLoopStorage.ProviderStorageAdapter<
         // TODO: check for possible reasoning text for models that expose it
         return {
           id: apiItem.providerApiData.id,
-          type: LlmLoopStorage.LlmChatItemType.Reasoning,
+          type: LlmLoopContentStorage.LlmChatItemType.Reasoning,
         };
       default:
         return {
-          id: apiItem.providerApiData.id,
-          type: LlmLoopStorage.LlmChatItemType.Unsupported,
+          id: apiItem.id,
+          type: LlmLoopContentStorage.LlmChatItemType.Unsupported,
         };
     }
+  },
+  buildApiItemsFromAssembledInput(
+    assembledInput: LlmLoop.AssembledInput,
+  ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[] {
+    const systemMessages: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[] =
+      [];
+    if (assembledInput.system.type === LlmLoop.InputPrefixType.Reset) {
+      systemMessages.push(
+        ...assembledInput.system.systemPrompt.map(
+          (
+            systemPromptItem,
+          ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
+            id: newUuid(),
+            providerApiName:
+              LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
+            providerApiData: {
+              role: "developer",
+              type: "message",
+              content: [
+                {
+                  type: "input_text",
+                  text: systemPromptItem,
+                },
+              ],
+            },
+          }),
+        ),
+      );
+    }
+    const userMessages = assembledInput.user.messages.map(
+      (
+        userMessage,
+      ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
+        id: userMessage.id || newUuid(),
+        providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
+        providerApiData: {
+          role: "user",
+          type: "message",
+          content: userMessage.content.map((contentItem) => ({
+            type: "input_text",
+            text: contentItem.text ?? "",
+          })),
+        },
+      }),
+    );
+    return [...systemMessages, ...userMessages];
   },
 };
 
@@ -108,11 +143,11 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
     this.client = new OpenAI();
   }
   async executeLlmRequest(
-    prefix: LlmLoopStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
-    postfix: LlmLoop.AssembledInput,
+    prefix: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
+    postfix: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
   ): Promise<OpenAI.Responses.Response> {
     const input: ResponseInputItem[] = [];
-    for (const apiItem of prefix) {
+    for (const apiItem of [...prefix, ...postfix]) {
       const inputItem = toResponseInputItem(apiItem.providerApiData);
       if (!inputItem) {
         traceError({
@@ -124,32 +159,12 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
       input.push(inputItem);
     }
 
-    const postfixMessages = postfix.user.userRequests.map(
-      (userMessage): ResponseInputItem => ({
-        role: "user",
-        content: userMessage.message,
-      }),
-    );
-    if (postfix.system.type === LlmLoop.InputPrefixType.Reset) {
-      input.push(
-        ...postfix.system.systemPrompt.map(
-          (systemPromptItem): ResponseInputItem => ({
-            role: "developer",
-            content: systemPromptItem,
-          }),
-        ),
-      );
-    }
-    input.push(...postfixMessages);
     console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutput = await this.client.responses.create({
       model: "gpt-6-luna",
       input,
+      store: false,
     });
-    // const openaiOutput2 = await this.client.responses.create({
-    //   model: "gpt-6-luna",
-    //   input: [...input, ...openaiOutput.output],
-    // });
     console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
     return openaiOutput;
   }

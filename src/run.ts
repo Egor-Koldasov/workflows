@@ -1,26 +1,51 @@
-import { LlmLoop, LlmLoopIo } from "./design/agent.ts";
-import { DbMemory } from "./db/memory/dbMemory.ts";
-import { OpenaiMemoryAdapter } from "./db/memory/openaiMemoryAdapter.ts";
 import { loadEnvFile } from "node:process";
+import {
+  MemoryContentStorage,
+  MemoryStatusStorage,
+} from "./db/memory/dbMemory.ts";
+import { LlmLoop } from "./design/agent.ts";
+import {
+  LlmLoopContentStorage,
+  LlmLoopStatusStorage,
+} from "./design/storage.ts";
 import { OpenaiAdapter } from "./providers/OpenaiAdapter.ts";
 
 loadEnvFile();
 
-const dbAdapter = new DbMemory();
-const openaiMemoryAdapter = new OpenaiMemoryAdapter();
+// const dbAdapter = new DbMemory();
+// const openaiMemoryAdapter = new OpenaiMemoryAdapter();
 
-dbAdapter.getUserThread("egor").pendingUserMessages.push({
+// dbAdapter.getUserThread("egor").pendingUserMessages.push({
+//   id: "1",
+//   status: LlmLoopIo.QueueItemStatus.Queued,
+//   data: {
+//     timing: LlmLoopIo.UserRequestTiming.IdleResponse,
+//     message: "Send me 3 messages",
+//   },
+// });
+
+const statusStorage = new MemoryStatusStorage();
+statusStorage.getThread("egor").userMessageQueue.push({
   id: "1",
-  status: LlmLoopIo.QueueItemStatus.Queued,
+  status: LlmLoopStatusStorage.QueueItemStatus.Queued,
   data: {
-    timing: LlmLoopIo.UserRequestTiming.IdleResponse,
-    message: "Send me 3 messages",
+    timing: LlmLoopStatusStorage.UserMessageTiming.IdleResponse,
+    message: {
+      role: LlmLoopContentStorage.LlmChatItemRole.User,
+      type: LlmLoopContentStorage.LlmChatItemType.Message,
+      id: "1",
+      content: [
+        {
+          type: LlmLoopContentStorage.LlmMessageContentType.Text,
+          text: "Send me 3 messages",
+        },
+      ],
+    },
   },
 });
 
-LlmLoop.wakeUp(
-  "egor",
-  dbAdapter,
-  openaiMemoryAdapter,
-  new OpenaiAdapter(openaiMemoryAdapter),
-);
+LlmLoop.wakeUp("egor", {
+  apiProvider: new OpenaiAdapter(),
+  contentStorage: new MemoryContentStorage(),
+  statusStorage: statusStorage,
+});

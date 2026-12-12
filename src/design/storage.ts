@@ -1,11 +1,14 @@
 // Separate storage of a LLM data and a state?
 
-export namespace LlmLoopStorage {
+import { LlmLoop } from "./agent.ts";
+
+export namespace LlmLoopContentStorage {
   export enum ProviderApiName {
     OpenAiResponses = "openai-responses",
   }
   export type LlmProviderApiItem<ApiItemData> = {
-    model: string;
+    id: string;
+    model?: string;
     providerApiName: ProviderApiName;
     providerApiData: ApiItemData;
   };
@@ -52,7 +55,78 @@ export namespace LlmLoopStorage {
     apiItemToLlmChatItem: (
       apiItem: LlmProviderApiItem<ApiItemData>,
     ) => LlmChatItem;
+    buildApiItemsFromAssembledInput: (
+      assembledInput: LlmLoop.AssembledInput,
+    ) => LlmProviderApiItem<ApiItemData>[];
     // TODO: Add a reverse convertor to switch different providers with incompatible APIs
     // buildLlmInputFromChatItems: (llmChatItems: LlmChatItem[]) => ApiInput;
+  };
+
+  export type ContentStorageAdapter = {
+    getApiItems: <ApiItemData>(
+      threadId: string,
+    ) => Promise<LlmProviderApiItem<ApiItemData>[]>;
+    appendApiItems: <ApiItemData>(
+      threadId: string,
+      apiItems: LlmProviderApiItem<ApiItemData>[],
+    ) => Promise<void>;
+  };
+}
+
+export namespace LlmLoopStatusStorage {
+  type Timestamp = number;
+  export enum QueueItemStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+  }
+  export type QueueItem<T> = {
+    id: string;
+    status: QueueItemStatus;
+    data: T;
+  };
+  export enum UserMessageTiming {
+    IdleResponse,
+    OngoingInsertion,
+  }
+  export type UserMessage = {
+    message: LlmLoopContentStorage.LlmItemMessage;
+    timing: UserMessageTiming;
+  };
+  export enum ExecutionResult {
+    Finished,
+    NeedsIteration,
+    Error,
+  }
+  export type ThreadExecutionStatus = {
+    lastStarted: Timestamp;
+    lastEnded: Timestamp;
+    lastResult: ExecutionResult;
+  };
+  export type ThreadStatusData = {
+    id: string;
+    userId: string;
+    userMessageQueue: QueueItem<UserMessage>[];
+    llmExecutionStatus: ThreadExecutionStatus;
+    lastSystemPrompt: string[];
+    currentSystemPrompt: string[];
+    lease: {};
+  };
+
+  export type StatusStorageAdapter = {
+    leaseMainThread: (userId: string) => Promise<string>;
+    runPendingUserMessages: (
+      threadId: string,
+    ) => Promise<QueueItem<UserMessage>[]>;
+    confirmRunningMessages: (
+      threadId: string,
+      runningMessages: QueueItem<UserMessage>[],
+    ) => Promise<void>;
+    getLastSystemPrompt: (threadId: string) => Promise<string[]>;
+    getCurrentSystemPrompt: (threadId: string) => Promise<string[]>;
+    getExecutionStatus: (threadId: string) => Promise<ThreadExecutionStatus>;
+    markStarted: (threadId: string) => void;
+    markEnded: (threadId: string, executionResult: ExecutionResult) => void;
   };
 }

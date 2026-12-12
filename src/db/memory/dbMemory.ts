@@ -1,96 +1,99 @@
-import { LlmLoop, LlmLoopIo, LlmLoopProviderIo } from "../../design/agent.ts";
+import {
+  LlmLoopContentStorage,
+  LlmLoopStatusStorage,
+} from "../../design/storage.ts";
 
-type Timestamp = number;
+export class MemoryContentStorage
+  implements LlmLoopContentStorage.ContentStorageAdapter
+{
+  apiItems: Map<string, unknown[]> = new Map();
 
-type ThreadData = {
-  pendingUserMessages: LlmLoopIo.QueueItem<LlmLoopIo.UserRequest>[];
-  messages: unknown[];
-  runningData: {
-    lastStarted: Timestamp;
-    lastEnded: Timestamp;
-    isFinalResult: boolean;
-  };
-};
-
-const newThreadData = (): ThreadData => {
-  return {
-    pendingUserMessages: [],
-    messages: [],
-    runningData: {
-      lastStarted: 0,
-      lastEnded: 0,
-      isFinalResult: true,
-    },
-  };
-};
-
-export class DbMemory implements LlmLoopIo.DbAdapter {
-  userThreads: Map<string, ThreadData>;
-  constructor() {
-    this.userThreads = new Map();
+  async getApiItems<ApiItemData>(
+    threadId: string,
+  ): Promise<LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[]> {
+    return (this.apiItems.get(threadId) ??
+      []) as LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[];
   }
-  getUserThread(userId: string) {
-    if (!this.userThreads.has(userId)) {
-      this.userThreads.set(userId, newThreadData());
+  async appendApiItems<ApiItemData>(
+    threadId: string,
+    apiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
+  ): Promise<void> {
+    if (!this.apiItems.has(threadId)) {
+      this.apiItems.set(threadId, []);
     }
-    const threadData = this.userThreads.get(userId);
-    if (!threadData) throw new Error("Cannot load thread data");
-    return threadData;
-  }
-  lockThread(userId: string) {
-    const memoryThread = new MemoryThread(() => this.getUserThread(userId));
-    return Promise.resolve(memoryThread);
+    const threadApiItems = this.apiItems.get(threadId)!;
+    threadApiItems.push(...apiItems);
   }
 }
 
-export class MemoryThread implements LlmLoopIo.Thread {
-  threadData: ThreadData;
-  constructor(getThreadData: () => ThreadData) {
-    this.threadData = getThreadData();
-  }
-  shouldCompact() {
-    return false;
-  }
-  isEmpty() {
-    return this.threadData.messages.length === 0;
-  }
-  async getLastSystemPrompt() {
-    return [""];
-  }
-  getRunningStatus() {
-    const isRunning =
-      this.threadData.runningData.lastStarted >
-      this.threadData.runningData.lastEnded;
-    if (isRunning) return LlmLoopIo.ThreadRunningStatus.Running;
-    if (
-      this.threadData.pendingUserMessages.length == 0 &&
-      this.threadData.runningData.isFinalResult
-    ) {
-      return LlmLoopIo.ThreadRunningStatus.Idle;
+export class MemoryStatusStorage
+  implements LlmLoopStatusStorage.StatusStorageAdapter
+{
+  data: Map<string, LlmLoopStatusStorage.ThreadStatusData> = new Map();
+  initThread(threadId: string) {
+    if (!this.data.has(threadId)) {
+      this.data.set(threadId, {
+        id: threadId,
+        userId: threadId,
+        userMessageQueue: [],
+        llmExecutionStatus: {
+          lastStarted: 0,
+          lastEnded: 0,
+          lastResult: LlmLoopStatusStorage.ExecutionResult.Finished,
+        },
+        lastSystemPrompt: [""],
+        currentSystemPrompt: [""],
+        lease: {},
+      });
     }
-    return LlmLoopIo.ThreadRunningStatus.NeedsIteration;
   }
-  async markRunning() {
-    this.threadData.runningData.lastStarted = Date.now();
+  getThread(threadId: string) {
+    this.initThread(threadId);
+    return this.data.get(threadId)!;
   }
-  async markIdle() {
-    this.threadData.runningData.lastEnded = Date.now();
-    this.threadData.runningData.isFinalResult = true;
-  }
-  async markNeedsIteration() {
-    this.threadData.runningData.lastEnded = Date.now();
-    this.threadData.runningData.isFinalResult = false;
-  }
-  async saveOutput(output: LlmLoopProviderIo.Output) {
-    this.threadData.messages = output.getMessages();
-  }
-  async getLastOutput(providerAdapter: LlmLoopProviderIo.ProviderIoAdapter) {
-    const snapshot = providerAdapter.loadSnapshot(this.threadData.messages);
-    return snapshot.getLastOutput();
-  }
-  async readPendingUserMessages() {
-    const messages = this.threadData.pendingUserMessages;
-    this.threadData.pendingUserMessages = [];
-    return messages;
-  }
+  leaseMainThread = async (userId: string) => userId;
+  runPendingUserMessages = async (
+    threadId: string,
+  ): Promise<
+    LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[]
+  > => {
+    const thread = this.getThread(threadId);
+    return thread.userMessageQueue;
+  };
+  confirmRunningMessages = async (
+    threadId: string,
+    runningMessages: LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[],
+  ): Promise<void> => {
+    const thread = this.getThread(threadId);
+    thread.userMessageQueue = thread.userMessageQueue.filter(
+      (qItem) =>
+        !runningMessages.find((runningQItem) => runningQItem.id === qItem.id),
+    );
+  };
+  getLastSystemPrompt = async (threadId: string): Promise<string[]> => {
+    const thread = this.getThread(threadId);
+    return thread.lastSystemPrompt;
+  };
+  getCurrentSystemPrompt = async (threadId: string): Promise<string[]> => {
+    const thread = this.getThread(threadId);
+    return thread.currentSystemPrompt;
+  };
+  getExecutionStatus = async (
+    threadId: string,
+  ): Promise<LlmLoopStatusStorage.ThreadExecutionStatus> => {
+    const thread = this.getThread(threadId);
+    return thread.llmExecutionStatus;
+  };
+  markStarted = (threadId: string): void => {
+    const thread = this.getThread(threadId);
+    thread.llmExecutionStatus.lastStarted = Date.now();
+  };
+  markEnded = (
+    threadId: string,
+    executionResult: LlmLoopStatusStorage.ExecutionResult,
+  ): void => {
+    const thread = this.getThread(threadId);
+    thread.llmExecutionStatus.lastEnded = Date.now();
+    thread.llmExecutionStatus.lastResult = executionResult;
+  };
 }

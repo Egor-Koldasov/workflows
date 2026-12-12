@@ -2,7 +2,8 @@
  * An architecture for an infinite-single-threaded agent.
  */
 
-import { LlmLoopStorage } from "./storage.ts";
+import { traceError } from "../monitoring/traceError.ts";
+import { LlmLoopContentStorage, LlmLoopStatusStorage } from "./storage.ts";
 
 class NotImplemented extends Error {
   message = "Not implemented";
@@ -10,13 +11,13 @@ class NotImplemented extends Error {
 
 export namespace LlmLoopProvider {
   export type ProviderAdapter<ApiResponse, ApiItemData> = {
-    storageAdapter: LlmLoopStorage.ProviderStorageAdapter<
+    storageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
       ApiResponse,
       ApiItemData
     >;
     executeLlmRequest: (
-      prefix: LlmLoopStorage.LlmProviderApiItem<ApiItemData>[],
-      postfix: LlmLoop.AssembledInput,
+      prefix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
+      postfix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     ) => Promise<ApiResponse>;
   };
 }
@@ -41,66 +42,6 @@ export namespace LlmLoopProviderIo {
   };
 }
 
-export namespace LlmLoopIo {
-  // # Types
-  export type Prompt = string[];
-
-  export enum ThreadRunningStatus {
-    Idle,
-    NeedsIteration,
-    Running,
-  }
-
-  export type DbAdapter = {
-    lockThread: (userId: string) => Promise<LlmLoopIo.Thread>;
-  };
-
-  export type Thread = {
-    shouldCompact: () => boolean;
-    isEmpty: () => boolean;
-    getLastSystemPrompt: () => Promise<Prompt>;
-    getRunningStatus: () => ThreadRunningStatus;
-    markRunning: () => Promise<void>;
-    markIdle: () => Promise<void>;
-    markNeedsIteration: () => Promise<void>;
-    saveOutput: (output: LlmLoopProviderIo.Output) => Promise<void>;
-    getLastOutput: (
-      adapter: LlmLoopProviderIo.ProviderIoAdapter,
-    ) => Promise<LlmLoopProviderIo.Output>;
-    readPendingUserMessages: () => Promise<QueueItem<UserRequest>[]>;
-  };
-
-  export enum UserRequestTiming {
-    IdleResponse,
-    OngoingInsertion,
-  }
-
-  export type UserRequest = {
-    message: string;
-    timing: UserRequestTiming;
-  };
-
-  export enum QueueItemStatus {
-    Queued,
-    Running,
-    Succeeded,
-    Failed,
-  }
-
-  export type QueueItem<T> = {
-    id: string;
-    status: QueueItemStatus;
-    data: T;
-  };
-  // # Mocks
-
-  // # Functions
-
-  export const confirmUserMessagesHandled = async (
-    userMessages: QueueItem<UserRequest>[],
-  ) => {};
-}
-
 export namespace LlmLoop {
   // # Types
 
@@ -110,8 +51,7 @@ export namespace LlmLoop {
   };
 
   type InputUser = {
-    userId: string;
-    userRequests: LlmLoopIo.UserRequest[];
+    messages: LlmLoopContentStorage.LlmItemMessage[];
   };
 
   export enum InputPrefixType {
@@ -121,12 +61,12 @@ export namespace LlmLoop {
 
   type InputSystemReset = {
     type: InputPrefixType.Reset;
-    systemPrompt: LlmLoopIo.Prompt;
+    systemPrompt: string[];
   };
 
   type InputSystemContinuation = {
     type: InputPrefixType.Continuation;
-    systemPromptUpdates: LlmLoopIo.Prompt;
+    systemPromptUpdates: string[];
     toolResults: ToolCallResult[];
   };
 
@@ -141,14 +81,22 @@ export namespace LlmLoop {
     shouldContinue: boolean;
   };
 
+  export type Connectors<ApiResponse, ApiItemData> = {
+    apiProvider: LlmLoopProvider.ProviderAdapter<ApiResponse, ApiItemData>;
+    contentStorage: LlmLoopContentStorage.ContentStorageAdapter;
+    statusStorage: LlmLoopStatusStorage.StatusStorageAdapter;
+  };
+
   // # Functions
 
-  const getSystemPrompt = async (): Promise<LlmLoopIo.Prompt> => [];
+  const getSystemPrompt = async (): Promise<string[]> => [
+    "Act like Marvin from the Hitchhiker's guide.",
+  ];
 
   const getSystemPromptUpdates = async (
-    lastSystemPrompt: LlmLoopIo.Prompt,
-    currentPrompt: LlmLoopIo.Prompt,
-  ): Promise<LlmLoopIo.Prompt> => {
+    lastSystemPrompt: string[],
+    currentPrompt: string[],
+  ): Promise<string[]> => {
     if (lastSystemPrompt == currentPrompt) return [];
 
     return [];
@@ -160,37 +108,41 @@ export namespace LlmLoop {
   });
 
   const getPrefixContinuation = async (
-    thread: LlmLoopIo.Thread,
+    threadId: string,
+    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystemContinuation> => {
-    const systemPrompt = await getSystemPrompt();
-    const lastSystemPrompt = await thread.getLastSystemPrompt();
-
-    // TODO: handle compaction
-
     return {
       type: InputPrefixType.Continuation,
-      thread,
       systemPromptUpdates: await getSystemPromptUpdates(
-        lastSystemPrompt,
-        systemPrompt,
+        await statusStorageAdapter.getLastSystemPrompt(threadId),
+        await statusStorageAdapter.getCurrentSystemPrompt(threadId),
       ),
+      toolResults: [],
     };
   };
 
   const assemblePrefix = async (
-    thread: LlmLoopIo.Thread,
+    threadId: string,
+    isEmpty: boolean,
+    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystem> => {
-    const prefix = !thread.isEmpty()
-      ? await getPrefixContinuation(thread)
+    const prefix = !isEmpty
+      ? await getPrefixContinuation(threadId, statusStorageAdapter)
       : await getPrefixReset();
     return prefix;
   };
 
-  const assembleNextLlmCall = async (
-    thread: LlmLoopIo.Thread,
+  const assembleNextLlmCall = async <ApiResponse, ApiItemData>(
+    threadId: string,
     llmRequest: InputUser,
+    isEmpty: boolean,
+    connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
-    const prefix = await assemblePrefix(thread);
+    const prefix = await assemblePrefix(
+      threadId,
+      isEmpty,
+      connectors.statusStorage,
+    );
     const finalRequest: AssembledInput = {
       system: prefix,
       user: llmRequest,
@@ -205,59 +157,82 @@ export namespace LlmLoop {
     return [];
   };
 
-  const checkNextIteration = async (
-    thread: LlmLoopIo.Thread,
-    userId: string,
-    providerIoAdapter: LlmLoopProviderIo.ProviderIoAdapter,
-    providerAdapter: LlmLoopProvider.ProviderAdapter,
-  ): Promise<IterationResult> => {
-    const lastOutput = await thread.getLastOutput(providerIoAdapter);
-    const toolCalls = lastOutput.getToolCalls();
-    const [toolResults, userMessagesFromQueue] = await Promise.all([
-      await executeToolCalls(toolCalls),
-      await thread.readPendingUserMessages(),
-    ]);
+  const checkNextIteration = async <ApiResponse, ApiItemData>(
+    threadId: string,
+    messages: LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[],
+    connectors: Connectors<ApiResponse, ApiItemData>,
+  ): Promise<void> => {
     const llmRequest: InputUser = {
-      userRequests: userMessagesFromQueue.map((queueItem) => queueItem.data),
-      toolResults,
-      userId,
+      messages: messages.map((qItem) => qItem.data.message),
     };
-    const finalRequest = await assembleNextLlmCall(thread, llmRequest);
-    const nextOutput = await providerAdapter.executeLlmRequest(
-      thread,
-      finalRequest,
+    const prevApiItems =
+      await connectors.contentStorage.getApiItems<ApiItemData>(threadId);
+    const finalRequest = await assembleNextLlmCall(
+      threadId,
+      llmRequest,
+      prevApiItems.length === 0,
+      connectors,
     );
-    await LlmLoopIo.confirmUserMessagesHandled(userMessagesFromQueue);
-
-    // Instead save a result and add a queue job
-    await thread.saveOutput(nextOutput);
-    if (nextOutput.isFinalMessage()) {
-      thread.markIdle();
-      return { shouldContinue: false };
-    } else {
-      thread.markNeedsIteration();
-      return { shouldContinue: true };
+    const finalRequestApiItems =
+      connectors.apiProvider.storageAdapter.buildApiItemsFromAssembledInput(
+        finalRequest,
+      );
+    await connectors.contentStorage.appendApiItems(
+      threadId,
+      finalRequestApiItems,
+    );
+    await connectors.statusStorage.confirmRunningMessages(threadId, messages);
+    connectors.statusStorage.markStarted(threadId);
+    let apiResponse: ApiResponse | null = null;
+    try {
+      apiResponse = await connectors.apiProvider.executeLlmRequest(
+        prevApiItems,
+        finalRequestApiItems,
+      );
+    } catch (error) {
+      connectors.statusStorage.markEnded(
+        threadId,
+        LlmLoopStatusStorage.ExecutionResult.Error,
+      );
+      traceError({
+        message: "LLM execution failed!",
+        error,
+        prevApiItems,
+        finalRequestApiItems,
+      });
     }
+
+    if (!apiResponse) {
+      return;
+    }
+
+    const responseApiItems =
+      connectors.apiProvider.storageAdapter.getApiItemsFromResponse(
+        apiResponse,
+      );
+    await connectors.contentStorage.appendApiItems(threadId, responseApiItems);
   };
 
-  export const wakeUp = async (
+  export const wakeUp = async <ApiResponse, ApiItemData>(
     userId: string,
-    dbAdapter: LlmLoopIo.DbAdapter,
-    providerIoAdapter: LlmLoopProviderIo.ProviderIoAdapter,
-    providerAdapter: LlmLoopProvider.ProviderAdapter,
+    connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
-    const thread = await dbAdapter.lockThread(userId);
-    let shouldContinue =
-      thread.getRunningStatus() ===
-      LlmLoopIo.ThreadRunningStatus.NeedsIteration;
-    while (shouldContinue) {
-      const iterationResult = await checkNextIteration(
-        thread,
-        userId,
-        providerIoAdapter,
-        providerAdapter,
-      );
-      shouldContinue = iterationResult.shouldContinue;
+    const threadId = await connectors.statusStorage.leaseMainThread(userId);
+
+    while (true) {
+      const executionStatus =
+        await connectors.statusStorage.getExecutionStatus(threadId);
+      const pendingMessageQueueItems =
+        await connectors.statusStorage.runPendingUserMessages(threadId);
+      const isAlreadyRunning =
+        executionStatus.lastStarted > executionStatus.lastEnded;
+      const shouldContinue =
+        !isAlreadyRunning &&
+        (pendingMessageQueueItems.length > 0 ||
+          executionStatus.lastResult ===
+            LlmLoopStatusStorage.ExecutionResult.NeedsIteration);
+      if (!shouldContinue) break;
+      await checkNextIteration(threadId, pendingMessageQueueItems, connectors);
     }
   };
 }
