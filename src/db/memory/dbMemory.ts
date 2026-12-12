@@ -2,11 +2,36 @@ import {
   LlmLoopContentStorage,
   LlmLoopStatusStorage,
 } from "../../design/storage.ts";
+import { traceError } from "../../monitoring/traceError.ts";
+
+type ItemsListener = LlmLoopContentStorage.ApiItemsListener<unknown>;
 
 export class MemoryContentStorage
   implements LlmLoopContentStorage.ContentStorageAdapter
 {
   apiItems: Map<string, unknown[]> = new Map();
+  private readonly listeners = new Map<string, Set<ItemsListener>>();
+
+  onApiItemsAppended<ApiItemData>(
+    threadId: string,
+    listener: LlmLoopContentStorage.ApiItemsListener<ApiItemData>,
+  ) {
+    const listeners = this.listeners.get(threadId) ?? new Set<ItemsListener>();
+    this.listeners.set(threadId, listeners);
+    const notify: ItemsListener = async (items) => {
+      try {
+        await (listener as ItemsListener)(items);
+      } catch (error) {
+        traceError(error);
+      }
+    };
+    listeners.add(notify);
+    return () => {
+      if (listeners.delete(notify) && !listeners.size) {
+        this.listeners.delete(threadId);
+      }
+    };
+  }
 
   async getApiItems<ApiItemData>(
     threadId: string,
@@ -24,6 +49,12 @@ export class MemoryContentStorage
     }
     const threadApiItems = this.apiItems.get(threadId)!;
     threadApiItems.push(...apiItems);
+
+    if (!apiItems.length) return;
+    const listeners = this.listeners.get(threadId);
+    if (listeners) {
+      for (const notify of [...listeners]) notify(apiItems);
+    }
   }
 }
 

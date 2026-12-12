@@ -8,18 +8,37 @@ import {
   LlmLoopContentStorage,
   LlmLoopStatusStorage,
 } from "./design/storage.ts";
-import { OpenaiAdapter } from "./providers/OpenaiAdapter.ts";
+import {
+  OpenaiAdapter,
+  type OpenaiResponsesApiItem,
+} from "./providers/OpenaiAdapter.ts";
 
 loadEnvFile();
 
 const statusStorage = new MemoryStatusStorage();
 const threadId = "egor";
 const currentThread = statusStorage.getThread(threadId);
-const connectors = {
+export const connectors = {
   apiProvider: new OpenaiAdapter(),
   contentStorage: new MemoryContentStorage(),
   statusStorage: statusStorage,
 };
+
+export const onMessage = (
+  listener: (message: LlmLoopContentStorage.LlmItemMessage) => void,
+) =>
+  connectors.contentStorage.onApiItemsAppended<OpenaiResponsesApiItem>(
+    threadId,
+    (items) => {
+      for (const item of items) {
+        const chatItem =
+          connectors.apiProvider.storageAdapter.apiItemToLlmChatItem(item);
+        if (chatItem.type === LlmLoopContentStorage.LlmChatItemType.Message) {
+          listener(chatItem);
+        }
+      }
+    },
+  );
 
 export const sendUserMessage = async (text: string) => {
   currentThread.userMessageQueue.push({

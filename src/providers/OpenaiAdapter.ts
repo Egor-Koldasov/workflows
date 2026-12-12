@@ -159,13 +159,13 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
       input.push(inputItem);
     }
 
-    console.log("input", JSON.stringify(input, undefined, 2));
+    // console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutput = await this.client.responses.create({
       model: "gpt-6-luna",
       input,
       store: false,
     });
-    console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
+    // console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
     return openaiOutput;
   }
 }

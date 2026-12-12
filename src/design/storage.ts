@@ -62,7 +62,15 @@ export namespace LlmLoopContentStorage {
     // buildLlmInputFromChatItems: (llmChatItems: LlmChatItem[]) => ApiInput;
   };
 
+  export type ApiItemsListener<ApiItemData> = (
+    items: readonly LlmProviderApiItem<ApiItemData>[],
+  ) => void;
+
   export type ContentStorageAdapter = {
+    onApiItemsAppended: <ApiItemData>(
+      threadId: string,
+      listener: ApiItemsListener<ApiItemData>,
+    ) => () => void;
     getApiItems: <ApiItemData>(
       threadId: string,
     ) => Promise<LlmProviderApiItem<ApiItemData>[]>;
