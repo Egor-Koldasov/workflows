@@ -11,8 +11,9 @@ export class MemoryContentStorage
   async getApiItems<ApiItemData>(
     threadId: string,
   ): Promise<LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[]> {
-    return (this.apiItems.get(threadId) ??
-      []) as LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[];
+    return [
+      ...(this.apiItems.get(threadId) ?? []),
+    ] as LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[];
   }
   async appendApiItems<ApiItemData>(
     threadId: string,

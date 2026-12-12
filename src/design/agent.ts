@@ -189,6 +189,10 @@ export namespace LlmLoop {
         prevApiItems,
         finalRequestApiItems,
       );
+      connectors.statusStorage.markEnded(
+        threadId,
+        LlmLoopStatusStorage.ExecutionResult.Finished,
+      );
     } catch (error) {
       connectors.statusStorage.markEnded(
         threadId,
