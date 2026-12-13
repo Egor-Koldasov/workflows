@@ -2,7 +2,7 @@ import { loadEnvFile } from "node:process";
 import {
   MemoryContentStorage,
   MemoryStatusStorage,
-} from "./db/memory/dbMemory.ts";
+} from "./db/memory/memory-storage.ts";
 import { LlmLoop } from "./design/agent.ts";
 import {
   LlmLoopContentStorage,
