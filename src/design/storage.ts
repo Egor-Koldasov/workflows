@@ -14,6 +14,7 @@ export namespace LlmLoopContentStorage {
   };
   export enum LlmChatItemType {
     Message = "message",
+    ToolDefinition = "tool-definition",
     ToolCall = "tool-call",
     ToolCallResult = "tool-call-result",
     Reasoning = "reasoning",
@@ -39,6 +40,13 @@ export namespace LlmLoopContentStorage {
     type: LlmChatItemType.Reasoning;
     text?: string;
   };
+  export type LlmItemToolDefinition = {
+    id: string;
+    type: LlmChatItemType.ToolDefinition;
+    name: string;
+    description: string;
+    parameters: unknown;
+  };
   export type LlmItemUnsupported = {
     id: string;
     type: LlmChatItemType.Unsupported;
@@ -46,6 +54,7 @@ export namespace LlmLoopContentStorage {
   export type LlmChatItem =
     | LlmItemMessage
     | LlmItemReasoning
+    | LlmItemToolDefinition
     | LlmItemUnsupported;
 
   export type ProviderStorageAdapter<ApiResponse, ApiItemData> = {

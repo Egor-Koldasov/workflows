@@ -15,7 +15,8 @@
   "main": "index.js",
   "dependencies": {
     "openai": "^7.73.0",
-    "undici-types": "^6.21.0"
+    "undici-types": "^6.21.0",
+    "zod": "^4.6.7"
   },
   "author": "",
   "license": "ISC"

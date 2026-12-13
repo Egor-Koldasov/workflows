@@ -3,7 +3,9 @@
  */
 
 import { traceError } from "../monitoring/traceError.ts";
+import { timeTool } from "../tools/timeTool.ts";
 import { LlmLoopContentStorage, LlmLoopStatusStorage } from "./storage.ts";
+import { LlmLoopTools } from "./tools.ts";
 
 class NotImplemented extends Error {
   message = "Not implemented";
@@ -16,6 +18,7 @@ export namespace LlmLoopProvider {
       ApiItemData
     >;
     executeLlmRequest: (
+      assembledInput: LlmLoop.AssembledInput,
       prefix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
       postfix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     ) => Promise<ApiResponse>;
@@ -62,6 +65,7 @@ export namespace LlmLoop {
   type InputSystemReset = {
     type: InputPrefixType.Reset;
     systemPrompt: string[];
+    toolDefinitions: LlmLoopTools.ToolDefinition[];
   };
 
   type InputSystemContinuation = {
@@ -105,6 +109,7 @@ export namespace LlmLoop {
   const getPrefixReset = async (): Promise<InputSystemReset> => ({
     type: InputPrefixType.Reset,
     systemPrompt: await getSystemPrompt(),
+    toolDefinitions: [timeTool[0]],
   });
 
   const getPrefixContinuation = async (
@@ -186,6 +191,7 @@ export namespace LlmLoop {
     let apiResponse: ApiResponse | null = null;
     try {
       apiResponse = await connectors.apiProvider.executeLlmRequest(
+        finalRequest,
         prevApiItems,
         finalRequestApiItems,
       );
