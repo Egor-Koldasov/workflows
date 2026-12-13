@@ -18,7 +18,6 @@ export namespace LlmLoopProvider {
       ApiItemData
     >;
     executeLlmRequest: (
-      assembledInput: LlmLoop.AssembledInput,
       prefix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
       postfix: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     ) => Promise<ApiResponse>;
@@ -65,13 +64,14 @@ export namespace LlmLoop {
   type InputSystemReset = {
     type: InputPrefixType.Reset;
     systemPrompt: string[];
-    toolDefinitions: LlmLoopTools.ToolDefinition[];
+    addedToolDefinitions: LlmLoopTools.ToolDefinition[];
   };
 
   type InputSystemContinuation = {
     type: InputPrefixType.Continuation;
     systemPromptUpdates: string[];
     toolResults: ToolCallResult[];
+    addedToolDefinitions: LlmLoopTools.ToolDefinition[];
   };
 
   type InputSystem = InputSystemReset | InputSystemContinuation;
@@ -109,7 +109,7 @@ export namespace LlmLoop {
   const getPrefixReset = async (): Promise<InputSystemReset> => ({
     type: InputPrefixType.Reset,
     systemPrompt: await getSystemPrompt(),
-    toolDefinitions: [timeTool[0]],
+    addedToolDefinitions: [timeTool[0]],
   });
 
   const getPrefixContinuation = async (
@@ -122,6 +122,7 @@ export namespace LlmLoop {
         await statusStorageAdapter.getLastSystemPrompt(threadId),
         await statusStorageAdapter.getCurrentSystemPrompt(threadId),
       ),
+      addedToolDefinitions: [],
       toolResults: [],
     };
   };
@@ -191,7 +192,6 @@ export namespace LlmLoop {
     let apiResponse: ApiResponse | null = null;
     try {
       apiResponse = await connectors.apiProvider.executeLlmRequest(
-        finalRequest,
         prevApiItems,
         finalRequestApiItems,
       );

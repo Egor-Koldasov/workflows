@@ -128,7 +128,26 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
         },
       }),
     );
-    return [...systemMessages, ...userMessages];
+    const toolMessages = assembledInput.system.addedToolDefinitions.map(
+      (
+        toolDefinition,
+      ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
+        id: newUuid(),
+        providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
+        providerApiData: {
+          type: "additional_tools",
+          role: "developer",
+          tools: [
+            {
+              ...toolDefinition,
+              type: "function",
+              strict: true,
+            },
+          ],
+        },
+      }),
+    );
+    return [...systemMessages, ...toolMessages, ...userMessages];
   },
 };
 
@@ -143,7 +162,6 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
     this.client = new OpenAI();
   }
   async executeLlmRequest(
-    assembledInput: LlmLoop.AssembledInput,
     prefix: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
     postfix: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
   ): Promise<OpenAI.Responses.Response> {
@@ -160,25 +178,10 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
       input.push(inputItem);
     }
 
-    const tools: OpenAI.Responses.Tool[] = [];
-
-    if (assembledInput.system.type === LlmLoop.InputPrefixType.Reset) {
-      tools.push(
-        ...assembledInput.system.toolDefinitions.map(
-          (toolDef): OpenAI.Responses.Tool => ({
-            ...toolDef,
-            type: "function",
-            strict: true,
-          }),
-        ),
-      );
-    }
-
     console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutput = await this.client.responses.create({
       model: "gpt-6-luna",
       input,
-      tools,
       store: false,
     });
     console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
