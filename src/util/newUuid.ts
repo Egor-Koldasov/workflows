@@ -1,2 +1,3 @@
-// TODO: implement uuid generation
-export const newUuid = () => "123";
+import { randomUUID } from "node:crypto";
+
+export const newUuid = () => randomUUID();
