@@ -6,11 +6,36 @@ import type { Entry, Thread } from "../../server/src/contract.ts";
 import { CopyText } from "./CopyText.tsx";
 import { TechnicalView } from "./TechnicalView.tsx";
 
-export function ToolCall({
-  entry,
-}: {
-  entry: Extract<Entry, { role: "tool" }>;
-}) {
+type ToolEntry = Extract<Entry, { role: "tool" }>;
+
+function groupToolCalls(entries: Entry[]) {
+  const rows: (Exclude<Entry, ToolEntry> | ToolEntry[])[] = [];
+  for (const entry of entries) {
+    const last = rows.at(-1);
+    if (entry.role !== "tool") rows.push(entry);
+    else if (Array.isArray(last)) last.push(entry);
+    else rows.push([entry]);
+  }
+  return rows;
+}
+
+function ToolGroup({ calls }: { calls: ToolEntry[] }) {
+  if (calls.length === 1) return <ToolCall entry={calls[0]} />;
+  return (
+    <details className="tool tool-group">
+      <summary>
+        <Wrench />
+        {calls.length} tool calls
+        <ChevronDown />
+      </summary>
+      {calls.map((call) => (
+        <ToolCall key={call.id} entry={call} />
+      ))}
+    </details>
+  );
+}
+
+export function ToolCall({ entry }: { entry: ToolEntry }) {
   return (
     <details className="tool">
       <summary>
@@ -57,9 +82,9 @@ export function Conversation({
         {technical && thread.raw ? (
           <TechnicalView raw={thread.raw} />
         ) : (
-          thread.entries.map((entry) => {
-            if (entry.role === "tool")
-              return showTools && <ToolCall key={entry.id} entry={entry} />;
+          groupToolCalls(thread.entries).map((entry) => {
+            if (Array.isArray(entry))
+              return showTools && <ToolGroup key={entry[0].id} calls={entry} />;
             if (entry.role === "user")
               return (
                 <div key={entry.id} className="user">

@@ -410,8 +410,20 @@ summary::-webkit-details-marker {
 summary svg:last-child {
   margin-left: auto;
 }
-details[open] summary svg:last-child {
+details[open] > summary svg:last-child {
   transform: rotate(180deg);
+}
+.tool-group > .tool {
+  margin: 0 14px 0 40px;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+}
+.tool-group > .tool > summary,
+.tool-group > .tool > div {
+  padding-inline: 0;
+}
+.tool-group > .tool > summary svg:first-child {
+  display: none;
 }
 .tool div {
   padding: 5px 14px;

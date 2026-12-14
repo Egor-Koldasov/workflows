@@ -82,7 +82,7 @@ function App() {
               <MessageSquare /> Chat
             </button>
             <button aria-pressed={technical} onClick={() => setTechnical(true)}>
-              <Braces /> Technical
+              <Braces /> JSON
             </button>
           </div>
           <div className="actions">

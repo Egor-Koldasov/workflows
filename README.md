@@ -12,7 +12,7 @@ Each user has one personal assistant. Both local services read `ASSISTANT_USER_I
 
 Run `npm run dev` and open [the assistant](http://127.0.0.1:5173). Every tab resumes the same conversation, including after a restart. Try “What time is it?” and expand the tool call. The existing CLI is available with `npm run chat` and keeps its own in-memory history.
 
-Switch between **Chat** and **Technical** in the header. Technical shows a separate JSON block for each stored provider item and pending message, including developer instructions, tool definitions, calls and results. **Activity** shows the model, tools, assistant status, live sync and up to three recent tool calls.
+Switch between **Chat** and **JSON** in the header. The JSON view shows a separate block for each stored provider item and pending message, including developer instructions, tool definitions, calls and results. **Activity** shows the model, tools, assistant status, live sync and up to three recent tool calls.
 
 | Command                               | Runs                                                      |
 | ------------------------------------- | --------------------------------------------------------- |
