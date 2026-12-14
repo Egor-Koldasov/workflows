@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "rewriteRelativeImportExtensions": true,
+    "types": ["node"],
+    "strict": true,
+    "rootDir": "..",
+    "outDir": "dist",
+    "noEmitOnError": true
+  },
+  "include": ["src", "test"]
+}

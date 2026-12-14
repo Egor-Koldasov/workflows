@@ -14,6 +14,7 @@
   "description": "",
   "main": "index.js",
   "dependencies": {
+    "mongodb": "^7.10.0",
     "openai": "^7.73.0",
     "undici-types": "^6.21.0",
     "zod": "^4.6.7"

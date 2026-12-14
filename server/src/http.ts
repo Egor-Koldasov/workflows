@@ -1,0 +1,34 @@
+import Fastify from "fastify";
+import { z } from "zod";
+import type { Assistant } from "./assistant.ts";
+
+const message = z.strictObject({
+  id: z.uuid(),
+  text: z.string().trim().min(1).max(16000),
+});
+
+export function createApi(assistant: Assistant) {
+  const api = Fastify({ bodyLimit: 128 * 1024 });
+  api.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
+    const code = error.statusCode ?? 500;
+    reply.code(code).send({
+      error: code >= 500 ? "Assistant unavailable" : "Invalid request",
+    });
+  });
+
+  api.get("/api/assistant", () => assistant.read());
+
+  api.post("/api/assistant/messages", async (request, reply) => {
+    const body = message.safeParse(request.body);
+    if (!body.success) {
+      return reply
+        .code(400)
+        .send({ error: "Expected a message UUID and 1–16,000 characters" });
+    }
+    await assistant.send(body.data);
+    return reply.code(202).send({ id: body.data.id });
+  });
+
+  api.addHook("onClose", () => assistant.stop());
+  return api;
+}

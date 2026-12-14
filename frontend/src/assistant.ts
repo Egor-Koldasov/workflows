@@ -1,0 +1,43 @@
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { SendMessage, Thread } from "../../server/src/contract.ts";
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch("/api/assistant" + url, options);
+  if (!response.ok) throw new Error("Request failed");
+  return response.json();
+}
+
+export function postMessage(message: SendMessage) {
+  return request("/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(message),
+  });
+}
+
+export const assistantKey = ["assistant"];
+
+export function useAssistant() {
+  const client = useQueryClient();
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    const source = new EventSource("/api/events");
+    source.onerror = () => setLive(false);
+    source.onmessage = () => {
+      setLive(true);
+      void client.invalidateQueries({ queryKey: assistantKey });
+    };
+    return () => source.close();
+  }, [client]);
+
+  const thread = useQuery({
+    queryKey: assistantKey,
+    queryFn: ({ signal }) => request<Thread>("", { signal }),
+    refetchInterval: (query) => {
+      if (query.state.data?.status === "running") return 3000;
+      return live && query.state.status !== "error" ? false : 5000;
+    },
+  });
+  return { thread, live: live && !thread.isError };
+}

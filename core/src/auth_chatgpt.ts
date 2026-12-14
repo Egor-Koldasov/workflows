@@ -62,5 +62,29 @@ const exchangeAuthCode = async () => {
   console.log(await response.text());
 };
 
+const refreshAccessToken = async () => {
+  const refreshToken = process.env.REFRESH_TOKEN?.trim();
+  if (clientId === registrationClientId || !clientId.trim()) {
+    throw new Error("An issued CLIENT_ID is required to refresh access");
+  }
+  if (!refreshToken) throw new Error("REFRESH_TOKEN is required");
+
+  const response = await fetch(
+    "https://auth.openai.com/api/accounts/oauth/token",
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        refresh_token: refreshToken,
+        resource: "https://api.openai.com/v1",
+      }),
+    },
+  );
+  console.log(await response.text());
+  if (!response.ok) process.exitCode = 1;
+};
+
 // generateClientId();
-await exchangeAuthCode();
+// await exchangeAuthCode();
+await refreshAccessToken();
