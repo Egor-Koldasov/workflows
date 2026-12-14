@@ -242,7 +242,7 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
 
     // console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutputStream = await this.client.responses.create({
-      model: "gpt-6-luna",
+      model: "gpt-6.3-astra",
       input,
       store: false,
       stream: true,
