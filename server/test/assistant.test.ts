@@ -7,6 +7,8 @@ import { MongoClient } from "mongodb";
 import { MongoLoopStorage } from "../../core/src/db/mongodb/mongo-storage.ts";
 import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { testMongo } from "./mongo.ts";
+import { connectDevice } from "../../connector/src/client.ts";
+import { Devices } from "../src/devices.ts";
 import { Assistant } from "../src/assistant.ts";
 import { createApi } from "../src/http.ts";
 import { createEvents } from "../src/events.ts";
@@ -285,4 +287,136 @@ test("records provider failure and recovers an abandoned lease without repeating
   await send("again");
   await assistant.stop();
   assert.equal((await assistant.read()).status, "idle");
+});
+
+test("an existing thread gains device tools and screenshots reach only the next model request", async (t) => {
+  provider.executeLlmRequest = async () => reply("Hello");
+  await send("Hi");
+  await assistant.stop();
+
+  const token = randomUUID();
+  const devices = new Devices(token);
+  const enabled = new Assistant(store, provider, userId, devices);
+  const http = createApi(enabled);
+  const address = await http.listen({ host: "127.0.0.1", port: 0 });
+  t.after(async () => {
+    await http.close();
+  });
+  const actions: string[] = [];
+  const jpeg = "/9j/AA==";
+  connectDevice(
+    address.replace("http:", "ws:") + "/api/connector",
+    token,
+    {
+      id: "office",
+      name: "Office Mac",
+      platform: "macOS",
+      tools: ["computer_use"],
+    },
+    async (action) => {
+      actions.push(action.type);
+      return action.type === "screenshot"
+        ? { width: 320, height: 240, jpeg }
+        : { ok: true };
+    },
+  );
+  await t.waitFor(() => assert.equal(devices.list().length, 1));
+  assert.deepEqual((await http.inject("/api/devices")).json(), {
+    enabled: true,
+    devices: devices.list(),
+  });
+  const requests: string[] = [];
+  provider.executeLlmRequest = async (prefix, input) => {
+    requests.push(JSON.stringify([...prefix, ...input]));
+    const call = (name: string, params: unknown) =>
+      ({
+        model: "stub",
+        output: [
+          {
+            type: "function_call",
+            id: randomUUID(),
+            name,
+            call_id: randomUUID(),
+            arguments: JSON.stringify(params),
+          },
+        ],
+      }) as Response;
+    switch (requests.length) {
+      case 1:
+        return call("list_devices", {});
+      case 2:
+        return call("computer_use", {
+          deviceId: "office",
+          action: { type: "screenshot" },
+        });
+      case 3:
+        return call("computer_use", {
+          deviceId: "office",
+          action: { type: "click", x: 10, y: 20, button: "left" },
+        });
+      default:
+        return reply("Done");
+    }
+  };
+  await enabled.send({ id: randomUUID(), text: "Click on my Office Mac" });
+  await enabled.stop();
+  assert.deepEqual(actions, ["screenshot", "click"]);
+  assert.equal(requests.length, 4);
+  assert.match(requests[0], /computer_use/);
+  assert.match(requests[1], /Office Mac/);
+  assert.ok(requests[2].includes("data:image/jpeg;base64," + jpeg));
+  assert.match(requests[2], /input_image/);
+  assert.ok(!requests[3].includes(jpeg));
+  await enabled.send({ id: randomUUID(), text: "Thanks" });
+  await enabled.stop();
+  const thread = await enabled.read(true);
+  assert.equal(thread.status, "idle");
+  assert.ok(!JSON.stringify(thread).includes(jpeg));
+  assert.deepEqual(thread.setup.tools, [
+    "get-time",
+    "list_devices",
+    "computer_use",
+  ]);
+  assert.equal(
+    thread.raw!.items.filter(
+      (item) =>
+        (item.providerApiData as { type: string }).type === "additional_tools",
+    ).length,
+    3,
+  );
+});
+
+test("a worker restart never replays an interrupted computer action", async (t) => {
+  const devices = new Devices(randomUUID());
+  const dispatch = t.mock.method(devices, "computerUse");
+  const enabled = new Assistant(store, provider, userId, devices);
+  provider.executeLlmRequest = async () => reply("Ready");
+  await enabled.send({ id: randomUUID(), text: "Hi" });
+  await enabled.stop();
+  const [interrupted] = provider.storageAdapter.getApiItemsFromResponse({
+    model: "stub",
+    output: [
+      {
+        id: randomUUID(),
+        type: "function_call",
+        call_id: randomUUID(),
+        name: "computer_use",
+        arguments: JSON.stringify({
+          deviceId: "mac",
+          action: { type: "key", key: "enter", modifiers: [] },
+        }),
+      },
+    ],
+  } as Response);
+  await store.threads.updateOne(
+    { _id: userId },
+    { $push: { items: interrupted } },
+  );
+  await enabled.send({ id: randomUUID(), text: "Did that work?" });
+  await enabled.stop();
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.match(
+    JSON.stringify((await enabled.read()).entries),
+    /Interrupted action/,
+  );
 });

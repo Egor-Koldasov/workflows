@@ -88,6 +88,7 @@ export namespace LlmLoop {
 
   export type Connectors<ApiResponse, ApiItemData> = {
     apiProvider: LlmLoopProvider.ProviderAdapter<ApiResponse, ApiItemData>;
+    additionalTools?: LlmLoopTools.ToolPair<any>[];
     contentStorage: LlmLoopContentStorage.ContentStorageAdapter;
     statusStorage: LlmLoopStatusStorage.StatusStorageAdapter;
   };
@@ -99,8 +100,11 @@ export namespace LlmLoop {
 
   const findToolByName = (
     name: string,
+    additionalTools: LlmLoopTools.ToolPair<any>[],
   ): LlmLoopTools.ToolPair<unknown> | null =>
-    getAllTools().find((toolPair) => toolPair[0].name === name) ?? null;
+    [...getAllTools(), ...additionalTools].find(
+      ([tool]) => tool.name === name,
+    ) ?? null;
 
   const getSystemPrompt = async (): Promise<string[]> => [
     "Act like Marvin from the Hitchhiker's guide.",
@@ -227,13 +231,14 @@ export namespace LlmLoop {
 
   const executeToolCalls = async (
     toolCalls: LlmLoopContentStorage.LlmItemToolCall[],
+    additionalTools: LlmLoopTools.ToolPair<any>[],
   ): Promise<LlmLoopContentStorage.LlmItemToolCallResult[]> => {
     const toolCallResultList = await Promise.all(
       toolCalls.map(
         async (
           toolCall,
         ): Promise<LlmLoopContentStorage.LlmItemToolCallResult> => {
-          const toolPair = findToolByName(toolCall.name);
+          const toolPair = findToolByName(toolCall.name, additionalTools);
           const toolCallResultBase = {
             id: newUuid(),
             callId: toolCall.callId,
@@ -316,7 +321,11 @@ export namespace LlmLoop {
     const inputUser: InputUser = {
       messages: messages.map((qItem) => qItem.data.message),
     };
-    const toolResults = await executeToolCalls(activeToolCalls);
+    const { additionalTools = [] } = connectors;
+    const toolResults = await executeToolCalls(
+      activeToolCalls,
+      additionalTools,
+    );
     const finalRequest = await assembleNextLlmCall(
       threadId,
       inputUser,
@@ -324,6 +333,20 @@ export namespace LlmLoop {
       toolResults,
       connectors,
     );
+    // Existing main threads need new tools too. Only declare each name once.
+    if (messages.length && additionalTools.length) {
+      const missing = new Map(
+        additionalTools.map(([tool]) => [tool.name, tool]),
+      );
+      for (const item of prevApiItems) {
+        const part =
+          connectors.apiProvider.storageAdapter.apiItemToLlmChatItem(item);
+        if (part.type === LlmLoopContentStorage.LlmChatItemType.ToolDefinition)
+          missing.delete(part.name);
+        if (!missing.size) break;
+      }
+      finalRequest.system.addedToolDefinitions.push(...missing.values());
+    }
     const finalRequestApiItems =
       connectors.apiProvider.storageAdapter.buildApiItemsFromAssembledInput(
         finalRequest,

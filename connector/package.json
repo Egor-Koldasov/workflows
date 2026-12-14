@@ -1,0 +1,21 @@
+{
+  "name": "@workflows/connector",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=../.env --import tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "koffi": "^3.5.0",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

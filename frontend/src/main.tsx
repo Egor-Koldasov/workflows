@@ -5,11 +5,12 @@ import {
   Activity,
   Braces,
   LoaderCircle,
+  Monitor,
   MessageSquare,
   Settings2,
   X,
 } from "lucide-react";
-import { useAssistant } from "./assistant.ts";
+import { useAssistant, useDevices } from "./assistant.ts";
 import { Conversation, ToolCall } from "./Conversation.tsx";
 import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
@@ -45,6 +46,10 @@ type Panel = "Activity" | "Settings";
 function App() {
   const [technical, setTechnical] = useState(false);
   const { thread, live } = useAssistant(technical);
+  const status = useDevices();
+  const devices = status.isError ? [] : (status.data?.devices ?? []);
+  const deviceLabel =
+    devices.length === 1 ? devices[0].name : `${devices.length} devices`;
   const empty =
     thread.data?.entries.length === 0 && !thread.data.raw?.items.length;
   const [showTools, toggleTools] = usePreference("showTools");
@@ -82,6 +87,17 @@ function App() {
           </div>
           <div className="actions">
             {!live && <span className="offline">Reconnecting</span>}
+            {devices.length > 0 && (
+              <button
+                className="device-status"
+                onClick={() => open("Activity")}
+                aria-label={`${deviceLabel} connected. View activity`}
+                title={`${deviceLabel} connected`}
+              >
+                <Monitor />
+                <span>{deviceLabel}</span>
+              </button>
+            )}
             <button
               onClick={() => open("Activity")}
               aria-label="Activity"
@@ -198,6 +214,40 @@ function App() {
                   </dd>
                 </div>
               </dl>
+              <h2>Connected devices</h2>
+              {status.isError ? (
+                <p>Device status unavailable.</p>
+              ) : !status.data ? (
+                <p>Checking devices…</p>
+              ) : !status.data.enabled ? (
+                <p>
+                  Set <code>CONNECTOR_TOKEN</code> and restart the API to enable
+                  device connections.
+                </p>
+              ) : devices.length === 0 ? (
+                <p>
+                  Run <code>npm run connector</code> on your Mac to connect it.
+                </p>
+              ) : (
+                devices.map((device) => (
+                  <div className="device" key={device.id}>
+                    <Monitor />
+                    <div>
+                      <strong>{device.name}</strong>
+                      <p>
+                        {device.platform} · {device.id}
+                      </p>
+                    </div>
+                    <span>
+                      {device.tools
+                        .map((tool) =>
+                          tool === "computer_use" ? "Computer use" : tool,
+                        )
+                        .join(", ")}
+                    </span>
+                  </div>
+                ))
+              )}
               {calls.length > 0 && (
                 <>
                   <h2>Recent tool calls</h2>

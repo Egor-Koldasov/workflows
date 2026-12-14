@@ -13,6 +13,8 @@ import type {
   OpenaiResponsesApiItem,
 } from "../../core/src/providers/OpenaiAdapter.ts";
 import type { Entry, SendMessage, Thread } from "./contract.ts";
+import type { Devices } from "./devices.ts";
+import { deviceToolNames, deviceTools } from "./deviceTools.ts";
 
 type Provider = Pick<OpenaiAdapter, "storageAdapter" | "executeLlmRequest">;
 
@@ -30,6 +32,7 @@ export class Assistant {
     private store: MongoLoopStorage,
     private provider: Provider,
     private readonly userId: string,
+    readonly devices?: Devices,
   ) {}
 
   // The core's leaseMainThread maps each user to the same key for life.
@@ -49,7 +52,7 @@ export class Assistant {
       );
       switch (part.type) {
         case Content.LlmChatItemType.ToolDefinition:
-          tools.add(part.name);
+          if (!deviceToolNames.includes(part.name)) tools.add(part.name);
           break;
         case Content.LlmChatItemType.Message:
           if (part.role !== Content.LlmChatItemRole.Developer) {
@@ -91,7 +94,13 @@ export class Assistant {
             ? "failed"
             : "idle",
       entries,
-      setup: { model, tools: tools.size ? [...tools] : [timeTool[0].name] },
+      setup: {
+        model,
+        tools: [
+          ...(tools.size ? tools : [timeTool[0].name]),
+          ...(this.devices ? deviceToolNames : []),
+        ],
+      },
       ...(technical && { raw: { items, queue } }),
     };
   }
@@ -124,7 +133,12 @@ export class Assistant {
 
   private async drain() {
     const execute = (storage: TurnStorage) =>
-      LlmLoop.wakeUp(this.userId, { ...storage, apiProvider: this.provider });
+      LlmLoop.wakeUp(this.userId, {
+        ...storage,
+        ...(this.devices
+          ? deviceTools(this.devices, this.provider)
+          : { apiProvider: this.provider }),
+      });
     while (await this.store.runNext(this.userId, execute)) {
       // Check once more after releasing the lease for concurrent arrivals.
     }

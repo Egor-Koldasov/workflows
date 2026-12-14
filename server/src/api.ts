@@ -2,10 +2,17 @@ import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { Assistant } from "./assistant.ts";
 import { connect } from "./database.ts";
 import { createApi } from "./http.ts";
+import { Devices } from "./devices.ts";
 
 const provider = new OpenaiAdapter();
 const { client, store, userId } = await connect();
-const assistant = new Assistant(store, provider, userId);
+const token = process.env.CONNECTOR_TOKEN?.trim();
+const assistant = new Assistant(
+  store,
+  provider,
+  userId,
+  token ? new Devices(token) : undefined,
+);
 const api = createApi(assistant);
 await assistant.recover();
 const recovery = setInterval(() => {

@@ -149,6 +149,43 @@ header button {
   gap: 10px;
   justify-self: end;
 }
+.device-status,
+.device > svg {
+  color: #9ccbae;
+}
+.device-status span {
+  max-width: min(12vw, 160px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.device + .device {
+  border-top: 1px solid var(--line);
+}
+.device strong {
+  font-weight: 550;
+}
+.device span {
+  margin-left: auto;
+  max-width: 45%;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #9ccbae;
+}
+@media (max-width: 1060px) {
+  .device-status span,
+  .actions:has(.device-status) .offline {
+    display: none;
+  }
+}
 .view-switch {
   padding: 3px;
   gap: 2px;

@@ -4,7 +4,23 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { SendMessage, Thread } from "../../server/src/contract.ts";
+import type {
+  DeviceStatus,
+  SendMessage,
+  Thread,
+} from "../../server/src/contract.ts";
+
+export function useDevices() {
+  return useQuery({
+    queryKey: ["devices"],
+    queryFn: async ({ signal }): Promise<DeviceStatus> => {
+      const response = await fetch("/api/devices", { signal });
+      if (!response.ok) throw new Error("Cannot load devices");
+      return response.json();
+    },
+    refetchInterval: 3000,
+  });
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch("/api/assistant" + url, options);

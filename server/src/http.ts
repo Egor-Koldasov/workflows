@@ -9,6 +9,14 @@ const message = z.strictObject({
 
 export function createApi(assistant: Assistant) {
   const api = Fastify({ bodyLimit: 128 * 1024 });
+  assistant.devices?.attach(api);
+  api.get("/api/devices", (_request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return {
+      enabled: !!assistant.devices,
+      devices: assistant.devices?.list() ?? [],
+    };
+  });
   api.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
     const code = error.statusCode ?? 500;
     reply.code(code).send({

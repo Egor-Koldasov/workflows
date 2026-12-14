@@ -1,0 +1,43 @@
+import { hostname } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { connectDevice } from "./client.ts";
+import { device } from "./protocol.ts";
+
+const token = process.env.CONNECTOR_TOKEN?.trim();
+if (!token)
+  throw new Error("Set CONNECTOR_TOKEN on both the API and the device.");
+if (process.platform !== "darwin")
+  throw new Error("Computer use currently requires macOS.");
+const { computerUse } = await import("./mac.ts");
+const url = process.env.CONNECTOR_URL || "ws://127.0.0.1:3000/api/connector";
+const name = hostname().replace(/\.local$/, "");
+const mac = device.parse({
+  id: process.env.DEVICE_ID || name.toLowerCase().replace(/[^a-z0-9._-]/g, "-"),
+  name: process.env.DEVICE_NAME || name,
+  platform: "macOS",
+  tools: ["computer_use"],
+});
+
+console.log(
+  `Sharing ${mac.name} (${mac.id}) with ${new URL(url).host}. Press Ctrl+C to stop.`,
+);
+let retry = 1000;
+while (true) {
+  const socket = connectDevice(url, token, mac, computerUse);
+  socket.on("open", () => {
+    console.log("Connected");
+    retry = 1000;
+  });
+  socket.on("error", (error) => console.error(error.message));
+  const code = await new Promise<number>((resolve) =>
+    socket.once("close", resolve),
+  );
+  // A stale session can take two heartbeats to disappear after a network break.
+  if (code === 1008) {
+    console.error("Registration refused. Check DEVICE_ID for conflicts.");
+    retry = 25000;
+  }
+  console.log(`Disconnected. Retrying in ${retry / 1000}s…`);
+  await delay(retry);
+  retry = Math.min(30000, retry * 2);
+}
