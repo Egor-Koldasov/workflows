@@ -219,7 +219,9 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
   storageAdapter = OpenaiStorageAdapter;
 
   constructor() {
-    this.client = new OpenAI();
+    this.client = new OpenAI({
+      apiKey: process.env.ACCESS_TOKEN,
+    });
   }
   async executeLlmRequest(
     prefix: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[],
@@ -239,12 +241,31 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
     }
 
     // console.log("input", JSON.stringify(input, undefined, 2));
-    const openaiOutput = await this.client.responses.create({
+    const openaiOutputStream = await this.client.responses.create({
       model: "gpt-6-luna",
       input,
       store: false,
+      stream: true,
     });
-    // console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
-    return openaiOutput;
+
+    for await (const event of openaiOutputStream) {
+      if (event.type === "response.completed") {
+        // console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
+        return event.response;
+      }
+
+      if (event.type === "error") {
+        throw new Error(event.message);
+      }
+
+      if (
+        event.type === "response.failed" ||
+        event.type === "response.incomplete"
+      ) {
+        throw new Error(event.response.error?.message ?? event.type);
+      }
+    }
+
+    throw new Error("Stream ended unexpectedly");
   }
 }
