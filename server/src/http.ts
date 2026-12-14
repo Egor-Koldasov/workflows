@@ -16,7 +16,13 @@ export function createApi(assistant: Assistant) {
     });
   });
 
-  api.get("/api/assistant", () => assistant.read());
+  api.get<{ Querystring: { view?: string } }>(
+    "/api/assistant",
+    (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return assistant.read(request.query.view === "technical");
+    },
+  );
 
   api.post("/api/assistant/messages", async (request, reply) => {
     const body = message.safeParse(request.body);

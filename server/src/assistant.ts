@@ -1,4 +1,5 @@
 import { LlmLoop } from "../../core/src/design/agent.ts";
+import { timeTool } from "../../core/src/tools/timeTool.ts";
 import {
   LlmLoopContentStorage as Content,
   LlmLoopStatusStorage as Status,
@@ -32,16 +33,24 @@ export class Assistant {
   ) {}
 
   // The core's leaseMainThread maps each user to the same key for life.
-  async read(): Promise<Thread> {
+  async read(technical = false): Promise<Thread> {
     const row = await this.store.threads.findOne({ _id: this.userId });
-    if (!row) return { revision: 0, status: "idle", entries: [] };
+    const items = row?.items ?? [];
+    const queue = row?.queue ?? [];
+    // Before the first response, show the model configured by OpenaiAdapter.
+    let model = "gpt-6.3-astra";
+    const tools = new Set<string>();
     const entries: Entry[] = [];
     const calls = new Map<string, Extract<Entry, { role: "tool" }>>();
-    for (const item of row.items) {
+    for (const item of items) {
+      if (item.model) model = item.model;
       const part = this.provider.storageAdapter.apiItemToLlmChatItem(
         item as Content.LlmProviderApiItem<OpenaiResponsesApiItem>,
       );
       switch (part.type) {
+        case Content.LlmChatItemType.ToolDefinition:
+          tools.add(part.name);
+          break;
         case Content.LlmChatItemType.Message:
           if (part.role !== Content.LlmChatItemRole.Developer) {
             entries.push({ id: part.id, role: part.role, text: text(part) });
@@ -65,7 +74,7 @@ export class Assistant {
         }
       }
     }
-    for (const pending of row.queue) {
+    for (const pending of queue) {
       entries.push({
         id: pending.id,
         role: "user",
@@ -74,14 +83,16 @@ export class Assistant {
       });
     }
     return {
-      revision: row.revision,
+      revision: row?.revision ?? 0,
       status:
-        row.lease || row.queue.length
+        row?.lease || queue.length
           ? "running"
-          : row.execution.lastResult === Status.ExecutionResult.Error
+          : row?.execution.lastResult === Status.ExecutionResult.Error
             ? "failed"
             : "idle",
       entries,
+      setup: { model, tools: tools.size ? [...tools] : [timeTool[0].name] },
+      ...(technical && { raw: { items, queue } }),
     };
   }
 

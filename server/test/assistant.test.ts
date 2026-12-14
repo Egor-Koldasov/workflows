@@ -70,7 +70,12 @@ function reply(text: string) {
 
 test("clients cannot choose a user or create another conversation", async () => {
   const empty = await api.inject("/api/assistant");
-  assert.deepEqual(empty.json(), { entries: [], status: "idle", revision: 0 });
+  assert.deepEqual(empty.json(), {
+    entries: [],
+    status: "idle",
+    revision: 0,
+    setup: { model: "gpt-6.3-astra", tools: ["get-time"] },
+  });
   assert.equal((await send("   ")).statusCode, 400);
   assert.equal((await api.inject("/api/threads")).statusCode, 404);
   assert.equal(
@@ -199,6 +204,56 @@ test("the real loop executes get-time and both subscribers see the change", asyn
   assert.equal(result.entries[1].role, "tool");
   assert.match(JSON.stringify(result.entries[1]), /GMT/);
   assert.equal(result.entries[2].role, "assistant");
+  assert.deepEqual(result.setup, { model: "stub", tools: ["get-time"] });
+  assert.equal(result.raw, undefined);
+  const technical = await api.inject("/api/assistant?view=technical");
+  assert.equal(technical.headers["cache-control"], "no-store");
+  const { raw } = technical.json();
+  const stored = await store.threads.findOne({ _id: userId });
+  assert.ok(stored);
+  assert.deepEqual(raw, { items: stored.items, queue: [] });
+  assert.deepEqual(
+    raw.items.map((item) => (item.providerApiData as { type: string }).type),
+    [
+      "message",
+      "additional_tools",
+      "message",
+      "function_call",
+      "function_call_output",
+      "message",
+    ],
+  );
+});
+
+test("technical view includes only the current user's items and queued messages", async () => {
+  provider.executeLlmRequest = async () => reply("Done");
+  const other = new Assistant(store, provider, "another-user");
+  await other.send({ id: randomUUID(), text: "Private" });
+  await other.stop();
+  await send("First");
+  await assistant.stop();
+  // Keep the next message queued behind a lease.
+  await store.threads.updateOne(
+    { _id: userId },
+    {
+      $set: {
+        lease: {
+          token: "private-lease",
+          expiresAt: new Date(Date.now() + 60000),
+        },
+      },
+    },
+  );
+  await send("Waiting");
+  await assistant.stop();
+  const technical = await api.inject(
+    "/api/assistant?view=technical&userId=another-user",
+  );
+  const body = technical.json();
+  assert.equal(body.raw.queue.length, 1);
+  assert.equal(body.raw.queue[0].data.message.content[0].text, "Waiting");
+  assert.doesNotMatch(technical.body, /Private|private-lease/);
+  assert.equal((await api.inject("/api/assistant")).json().raw, undefined);
 });
 
 test("records provider failure and recovers an abandoned lease without repeating the request", async (t) => {

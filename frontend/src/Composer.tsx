@@ -1,15 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowUp,
-  ChevronDown,
-  Clock3,
-  Cpu,
-  GitFork,
-  LoaderCircle,
-  Sparkles,
-  Wrench,
-} from "lucide-react";
+import { ArrowUp, Clock3, GitFork, LoaderCircle, Sparkles } from "lucide-react";
 import { assistantKey, postMessage } from "./assistant.ts";
 
 const suggestions = [
@@ -30,14 +21,11 @@ const suggestions = [
   },
 ];
 
-export type Panel = "Tools" | "Activity" | "Settings";
 export function Composer({
   empty,
-  open,
   enterSends,
 }: {
   empty: boolean;
-  open: (panel: Panel) => void;
   enterSends: boolean;
 }) {
   const [draft, setDraft] = useState("");
@@ -95,29 +83,18 @@ export function Composer({
             }
           }}
         />
-        <div className="toolbar">
-          <span>
-            <Cpu />
-            GPT-6.3 Astra
-          </span>
-          <i />
-          <button type="button" onClick={() => open("Tools")}>
-            <Wrench />1 tool
-            <ChevronDown size={14} />
-          </button>
-          <button
-            type="submit"
-            className="send"
-            disabled={!draft.trim() || mutation.isPending}
-            aria-label="Send message"
-          >
-            {mutation.isPending ? (
-              <LoaderCircle className="spin" />
-            ) : (
-              <ArrowUp size={22} />
-            )}
-          </button>
-        </div>
+        <button
+          type="submit"
+          className="send"
+          disabled={!draft.trim() || mutation.isPending}
+          aria-label="Send message"
+        >
+          {mutation.isPending ? (
+            <LoaderCircle className="spin" />
+          ) : (
+            <ArrowUp size={22} />
+          )}
+        </button>
       </form>
       {mutation.isError && (
         <p role="alert">Couldn’t confirm delivery. Send again to retry.</p>

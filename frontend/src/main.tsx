@@ -1,10 +1,17 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Activity, Clock3, LoaderCircle, Settings2, X } from "lucide-react";
+import {
+  Activity,
+  Braces,
+  LoaderCircle,
+  MessageSquare,
+  Settings2,
+  X,
+} from "lucide-react";
 import { useAssistant } from "./assistant.ts";
 import { Conversation, ToolCall } from "./Conversation.tsx";
-import { Composer, type Panel } from "./Composer.tsx";
+import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
 
@@ -33,15 +40,22 @@ function usePreference(key: string) {
   ] as const;
 }
 
+type Panel = "Activity" | "Settings";
+
 function App() {
-  const { thread, live } = useAssistant();
-  const empty = thread.data?.entries.length === 0;
+  const [technical, setTechnical] = useState(false);
+  const { thread, live } = useAssistant(technical);
+  const empty =
+    thread.data?.entries.length === 0 && !thread.data.raw?.items.length;
   const [showTools, toggleTools] = usePreference("showTools");
   const [enterSends, toggleEnter] = usePreference("enterSends");
   const [panel, setPanel] = useState<Panel>("Settings");
   const dialog = useRef<HTMLDialogElement>(null);
   const calls =
-    thread.data?.entries.filter((entry) => entry.role === "tool") ?? [];
+    thread.data?.entries
+      .filter((entry) => entry.role === "tool")
+      .slice(-3)
+      .reverse() ?? [];
   function open(name: Panel) {
     setPanel(name);
     dialog.current?.showModal();
@@ -51,30 +65,58 @@ function App() {
       <main>
         <header>
           <Brand />
-          <span className={live ? "online" : "offline"}>
-            {live ? "Live sync" : "Reconnecting"}
-          </span>
-          <i />
-          <button onClick={() => open("Activity")} aria-label="Activity">
-            <Activity size={18} />
-            <span>Activity</span>
-          </button>
-          <button
-            className="icon"
-            aria-label="Settings"
-            title="Settings"
-            onClick={() => open("Settings")}
+          <div
+            className="view-switch"
+            role="group"
+            aria-label="Conversation view"
           >
-            <Settings2 />
-          </button>
+            <button
+              aria-pressed={!technical}
+              onClick={() => setTechnical(false)}
+            >
+              <MessageSquare /> Chat
+            </button>
+            <button aria-pressed={technical} onClick={() => setTechnical(true)}>
+              <Braces /> Technical
+            </button>
+          </div>
+          <div className="actions">
+            {!live && <span className="offline">Reconnecting</span>}
+            <button
+              onClick={() => open("Activity")}
+              aria-label="Activity"
+              title="Activity"
+            >
+              <Activity size={18} />
+              <span>Activity</span>
+            </button>
+            <button
+              className="icon"
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => open("Settings")}
+            >
+              <Settings2 />
+            </button>
+          </div>
         </header>
         <section className={empty ? "empty" : "chat"}>
           {thread.data ? (
             <>
-              {!empty && (
-                <Conversation thread={thread.data} showTools={showTools} />
-              )}
-              <Composer empty={empty} open={open} enterSends={enterSends} />
+              {!empty &&
+                (technical && !thread.data.raw ? (
+                  <div className="loading">
+                    <LoaderCircle className="spin" />
+                  </div>
+                ) : (
+                  <Conversation
+                    key={technical ? "technical" : "chat"}
+                    thread={thread.data}
+                    showTools={showTools}
+                    technical={technical}
+                  />
+                ))}
+              <Composer empty={empty} enterSends={enterSends} />
             </>
           ) : (
             <div className="loading">
@@ -132,31 +174,37 @@ function App() {
               </label>
             </>
           )}
-          {panel === "Tools" && (
-            <>
-              <b>
-                <Clock3 />
-                get-time
-              </b>
-              <p>Returns the current date and time on the server.</p>
-            </>
-          )}
           {panel === "Activity" && (
             <>
-              <label>
-                Live sync
-                <span className={live ? "online" : "offline"}>
-                  {live ? "Connected" : "Reconnecting"}
-                </span>
-              </label>
-              <label>
-                Assistant<span>{thread.data?.status ?? "Loading…"}</span>
-              </label>
-              <h2>Tool calls</h2>
-              {calls.length ? (
-                calls.map((entry) => <ToolCall entry={entry} key={entry.id} />)
-              ) : (
-                <p>No tools used yet.</p>
+              <dl className="setup">
+                <div>
+                  <dt>Model</dt>
+                  <dd>{thread.data?.setup.model ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Tools</dt>
+                  <dd>{thread.data?.setup.tools.join(", ") ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Assistant</dt>
+                  <dd className="status">
+                    {thread.data?.status ?? "Loading…"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Live sync</dt>
+                  <dd className={live ? "online" : "offline"}>
+                    {live ? "Connected" : "Reconnecting"}
+                  </dd>
+                </div>
+              </dl>
+              {calls.length > 0 && (
+                <>
+                  <h2>Recent tool calls</h2>
+                  {calls.map((entry) => (
+                    <ToolCall entry={entry} key={entry.id} />
+                  ))}
+                </>
               )}
             </>
           )}

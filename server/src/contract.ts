@@ -7,6 +7,17 @@ export type Thread = {
   revision: number;
   status: "running" | "idle" | "failed";
   entries: Entry[];
+  setup: { model: string; tools: string[] };
+  raw?: {
+    items: {
+      id: string;
+      isGenerated: boolean;
+      model?: string;
+      providerApiName: string;
+      providerApiData: unknown;
+    }[];
+    queue: { id: string; data: unknown; status: number }[];
+  };
 };
 
 export type SendMessage = { id: string; text: string };

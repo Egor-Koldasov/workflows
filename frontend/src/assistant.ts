@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { SendMessage, Thread } from "../../server/src/contract.ts";
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -18,7 +22,7 @@ export function postMessage(message: SendMessage) {
 
 export const assistantKey = ["assistant"];
 
-export function useAssistant() {
+export function useAssistant(technical: boolean) {
   const client = useQueryClient();
   const [live, setLive] = useState(false);
   useEffect(() => {
@@ -32,8 +36,11 @@ export function useAssistant() {
   }, [client]);
 
   const thread = useQuery({
-    queryKey: assistantKey,
-    queryFn: ({ signal }) => request<Thread>("", { signal }),
+    queryKey: [...assistantKey, technical],
+    queryFn: ({ signal }) =>
+      request<Thread>(technical ? "?view=technical" : "", { signal }),
+    placeholderData: keepPreviousData,
+    gcTime: technical ? 0 : undefined,
     refetchInterval: (query) => {
       if (query.state.data?.status === "running") return 3000;
       return live && query.state.status !== "error" ? false : 5000;

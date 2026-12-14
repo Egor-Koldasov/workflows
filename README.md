@@ -12,6 +12,8 @@ Each user has one personal assistant. Both local services read `ASSISTANT_USER_I
 
 Run `npm run dev` and open [the assistant](http://127.0.0.1:5173). Every tab resumes the same conversation, including after a restart. Try “What time is it?” and expand the tool call. The existing CLI is available with `npm run chat` and keeps its own in-memory history.
 
+Switch between **Chat** and **Technical** in the header. Technical shows a separate JSON block for each stored provider item and pending message, including developer instructions, tool definitions, calls and results. **Activity** shows the model, tools, assistant status, live sync and up to three recent tool calls.
+
 | Command                               | Runs                                                      |
 | ------------------------------------- | --------------------------------------------------------- |
 | `npm run web`                         | React client and Vite proxy on 5173                       |
@@ -33,11 +35,12 @@ Tests start a disposable local `mongod` from your PATH. Alternatively set `TEST_
 
 Use [the JSON types](server/src/contract.ts) and proxy these paths as in [Vite](frontend/vite.config.ts). Clients need no database credentials, provider SDK, user ID, or thread ID.
 
-| Request                        | Result                                                                                                       |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `GET /api/assistant`           | Current conversation, tool calls, status and revision. An unused assistant returns an empty list of entries. |
-| `POST /api/assistant/messages` | Send JSON `{"id":"<message UUID>","text":"Hello"}`. The first message starts the history.                    |
-| `GET /api/events`              | EventSource sends `null` on connection and a revision number when the conversation changes.                  |
+| Request                             | Result                                                                                                  |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `GET /api/assistant`                | Current conversation, setup, status and revision. An unused assistant returns an empty list of entries. |
+| `GET /api/assistant?view=technical` | The same snapshot with `raw.items` and `raw.queue` in storage order.                                    |
+| `POST /api/assistant/messages`      | Send JSON `{"id":"<message UUID>","text":"Hello"}`. The first message starts the history.               |
+| `GET /api/events`                   | EventSource sends `null` on connection and a revision number when the conversation changes.             |
 
 ## Boundaries
 
