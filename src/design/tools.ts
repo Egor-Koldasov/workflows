@@ -1,3 +1,5 @@
+import z from "zod";
+
 export namespace LlmLoopTools {
   export type JsonSchema = { [key: string]: unknown } | null;
   export type ToolDefinition = {
@@ -6,7 +8,8 @@ export namespace LlmLoopTools {
     parameters: JsonSchema;
   };
   export type ToolImplementation<Params> = {
-    execute: (params: Params) => {};
+    paramsValidator: z.ZodObject;
+    execute: (params: Params) => Promise<unknown>;
   };
   export type ToolPair<Params> = [ToolDefinition, ToolImplementation<Params>];
 }

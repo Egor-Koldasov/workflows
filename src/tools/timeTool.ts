@@ -10,7 +10,8 @@ export const timeTool: LlmLoopTools.ToolPair<z.input<typeof timeToolParams>> = [
     parameters: timeToolParams,
   }),
   {
-    execute(params) {
+    paramsValidator: timeToolParams,
+    async execute(params) {
       return new Date().toString();
     },
   },

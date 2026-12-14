@@ -33,6 +33,7 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
     return apiResponse.output.map((outputItem) => {
       return {
         id: outputItem.id || newUuid(),
+        isGenerated: true,
         model: apiResponse.model,
         providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
         providerApiData: outputItem,
@@ -74,15 +75,47 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
       case "reasoning":
         // TODO: check for possible reasoning text for models that expose it
         return {
-          id: apiItem.providerApiData.id,
+          id: apiItem.id,
           type: LlmLoopContentStorage.LlmChatItemType.Reasoning,
         };
-      default:
+      case "additional_tools":
+        const tool = apiItem.providerApiData.tools[0];
+        if (tool && tool.type === "function") {
+          return {
+            id: apiItem.id,
+            type: LlmLoopContentStorage.LlmChatItemType.ToolDefinition,
+            name: tool.name,
+            description: tool.description ?? "",
+            parameters: tool.parameters,
+          };
+        }
+        break;
+      case "function_call":
         return {
           id: apiItem.id,
-          type: LlmLoopContentStorage.LlmChatItemType.Unsupported,
+          type: LlmLoopContentStorage.LlmChatItemType.ToolCall,
+          name: apiItem.providerApiData.name,
+          callId: apiItem.providerApiData.call_id,
+          params: apiItem.providerApiData.arguments,
         };
+      case "function_call_output":
+        return {
+          id: apiItem.id,
+          type: LlmLoopContentStorage.LlmChatItemType.ToolCallResult,
+          callId: apiItem.providerApiData.call_id ?? "",
+          output: apiItem.providerApiData.output,
+        };
+      default:
+        break;
     }
+    traceError({
+      message: "Unsupported LlmChatItem",
+      apiItem,
+    });
+    return {
+      id: apiItem.id,
+      type: LlmLoopContentStorage.LlmChatItemType.Unsupported,
+    };
   },
   buildApiItemsFromAssembledInput(
     assembledInput: LlmLoop.AssembledInput,
@@ -96,6 +129,7 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
             systemPromptItem,
           ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
             id: newUuid(),
+            isGenerated: false,
             providerApiName:
               LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
             providerApiData: {
@@ -117,6 +151,7 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
         userMessage,
       ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
         id: userMessage.id || newUuid(),
+        isGenerated: false,
         providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
         providerApiData: {
           role: "user",
@@ -128,11 +163,31 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
         },
       }),
     );
+    let toolOutputMessages: LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem>[] =
+      [];
+    if (assembledInput.system.type === LlmLoop.InputPrefixType.Continuation) {
+      toolOutputMessages = assembledInput.system.toolResults.map(
+        (
+          toolResult,
+        ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
+          id: newUuid(),
+          isGenerated: false,
+          providerApiName:
+            LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
+          providerApiData: {
+            type: "function_call_output",
+            call_id: toolResult.callId,
+            output: JSON.stringify(toolResult.output),
+          },
+        }),
+      );
+    }
     const toolMessages = assembledInput.system.addedToolDefinitions.map(
       (
         toolDefinition,
       ): LlmLoopContentStorage.LlmProviderApiItem<OpenaiResponsesApiItem> => ({
         id: newUuid(),
+        isGenerated: false,
         providerApiName: LlmLoopContentStorage.ProviderApiName.OpenAiResponses,
         providerApiData: {
           type: "additional_tools",
@@ -147,7 +202,12 @@ const OpenaiStorageAdapter: LlmLoopContentStorage.ProviderStorageAdapter<
         },
       }),
     );
-    return [...systemMessages, ...toolMessages, ...userMessages];
+    return [
+      ...systemMessages,
+      ...toolMessages,
+      ...toolOutputMessages,
+      ...userMessages,
+    ];
   },
 };
 
@@ -178,13 +238,13 @@ export class OpenaiAdapter implements LlmLoopProvider.ProviderAdapter<
       input.push(inputItem);
     }
 
-    console.log("input", JSON.stringify(input, undefined, 2));
+    // console.log("input", JSON.stringify(input, undefined, 2));
     const openaiOutput = await this.client.responses.create({
       model: "gpt-6-luna",
       input,
       store: false,
     });
-    console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
+    // console.log("openaiOutput", JSON.stringify(openaiOutput, undefined, 2));
     return openaiOutput;
   }
 }

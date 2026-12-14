@@ -4,6 +4,7 @@
 
 import { traceError } from "../monitoring/traceError.ts";
 import { timeTool } from "../tools/timeTool.ts";
+import { newUuid } from "../util/newUuid.ts";
 import { LlmLoopContentStorage, LlmLoopStatusStorage } from "./storage.ts";
 import { LlmLoopTools } from "./tools.ts";
 
@@ -92,6 +93,14 @@ export namespace LlmLoop {
   };
 
   // # Functions
+  const getAllTools = (): LlmLoopTools.ToolPair<any>[] => {
+    return [timeTool];
+  };
+
+  const findToolByName = (
+    name: string,
+  ): LlmLoopTools.ToolPair<unknown> | null =>
+    getAllTools().find((toolPair) => toolPair[0].name === name) ?? null;
 
   const getSystemPrompt = async (): Promise<string[]> => [
     "Act like Marvin from the Hitchhiker's guide.",
@@ -109,11 +118,14 @@ export namespace LlmLoop {
   const getPrefixReset = async (): Promise<InputSystemReset> => ({
     type: InputPrefixType.Reset,
     systemPrompt: await getSystemPrompt(),
-    addedToolDefinitions: [timeTool[0]],
+    addedToolDefinitions: getAllTools().map(
+      ([toolDefinition]) => toolDefinition,
+    ),
   });
 
   const getPrefixContinuation = async (
     threadId: string,
+    toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
     statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystemContinuation> => {
     return {
@@ -123,17 +135,18 @@ export namespace LlmLoop {
         await statusStorageAdapter.getCurrentSystemPrompt(threadId),
       ),
       addedToolDefinitions: [],
-      toolResults: [],
+      toolResults,
     };
   };
 
   const assemblePrefix = async (
     threadId: string,
     isEmpty: boolean,
+    toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
     statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystem> => {
     const prefix = !isEmpty
-      ? await getPrefixContinuation(threadId, statusStorageAdapter)
+      ? await getPrefixContinuation(threadId, toolResults, statusStorageAdapter)
       : await getPrefixReset();
     return prefix;
   };
@@ -142,11 +155,13 @@ export namespace LlmLoop {
     threadId: string,
     llmRequest: InputUser,
     isEmpty: boolean,
+    toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
     connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
     const prefix = await assemblePrefix(
       threadId,
       isEmpty,
+      toolResults,
       connectors.statusStorage,
     );
     const finalRequest: AssembledInput = {
@@ -157,26 +172,156 @@ export namespace LlmLoop {
     return finalRequest;
   };
 
-  const executeToolCalls = async (
-    toolCalls: LlmLoopProviderIo.ToolCall[],
-  ): Promise<ToolCallResult[]> => {
-    return [];
+  const isGeneratedMessage = async (
+    message: LlmLoopContentStorage.LlmChatItem,
+  ) => {
+    switch (message.type) {
+      case LlmLoopContentStorage.LlmChatItemType.Message:
+        return message.role === LlmLoopContentStorage.LlmChatItemRole.Assistant;
+      case LlmLoopContentStorage.LlmChatItemType.Reasoning:
+      case LlmLoopContentStorage.LlmChatItemType.ToolCall:
+      case LlmLoopContentStorage.LlmChatItemType.Unsupported:
+        return true;
+      default:
+        return false;
+    }
   };
 
-  const checkNextIteration = async <ApiResponse, ApiItemData>(
+  const getLastResponse = async <ApiResponse, ApiItemData>(
+    apiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
+    connectors: Connectors<ApiResponse, ApiItemData>,
+  ): Promise<LlmLoopContentStorage.LlmChatItem[]> => {
+    let firstIndex = -1;
+    for (let i = apiItems.length - 1; i >= 0; i--) {
+      const iApiItem = apiItems[i];
+      if (!iApiItem.isGenerated) break;
+      firstIndex = i;
+    }
+    if (firstIndex < 0) return [];
+    return apiItems
+      .slice(firstIndex)
+      .map(connectors.apiProvider.storageAdapter.apiItemToLlmChatItem);
+  };
+
+  const getActiveToolCalls = (
+    lastResponse: LlmLoopContentStorage.LlmChatItem[],
+  ): LlmLoopContentStorage.LlmItemToolCall[] => {
+    const activeToolCallItems: LlmLoopContentStorage.LlmItemToolCall[] = [];
+    const resolvedCallIds = new Set<string>();
+    for (let i = lastResponse.length - 1; i >= 0; i--) {
+      const iChatItem = lastResponse[i];
+      if (
+        iChatItem.type === LlmLoopContentStorage.LlmChatItemType.ToolCallResult
+      ) {
+        resolvedCallIds.add(iChatItem.callId);
+        continue;
+      }
+      if (iChatItem.type === LlmLoopContentStorage.LlmChatItemType.ToolCall) {
+        if (!resolvedCallIds.has(iChatItem.callId)) {
+          activeToolCallItems.push(iChatItem);
+        }
+      }
+    }
+    return activeToolCallItems;
+  };
+
+  const executeToolCalls = async (
+    toolCalls: LlmLoopContentStorage.LlmItemToolCall[],
+  ): Promise<LlmLoopContentStorage.LlmItemToolCallResult[]> => {
+    const toolCallResultList = await Promise.all(
+      toolCalls.map(
+        async (
+          toolCall,
+        ): Promise<LlmLoopContentStorage.LlmItemToolCallResult> => {
+          const toolPair = findToolByName(toolCall.name);
+          const toolCallResultBase = {
+            id: newUuid(),
+            callId: toolCall.callId,
+            type: LlmLoopContentStorage.LlmChatItemType.ToolCallResult as const,
+          };
+          if (!toolPair) {
+            traceError({
+              message: "Failed to find the tool handler",
+              toolCall,
+            });
+            return {
+              ...toolCallResultBase,
+              output: {
+                error: {
+                  message: "Tool not found",
+                },
+              },
+            };
+          }
+          const [, toolExecutor] = toolPair;
+          let paramsDeserialized;
+          try {
+            paramsDeserialized = JSON.parse(toolCall.params);
+          } catch (error) {
+            traceError({
+              message: "Failed to deserialize tool params",
+              toolCall,
+              error,
+            });
+            return {
+              ...toolCallResultBase,
+              output: {
+                error: {
+                  message: "Failed to deserialize tool params",
+                  params: toolCall.params,
+                  error,
+                },
+              },
+            };
+          }
+          const paramsValidationResult =
+            toolExecutor.paramsValidator.safeParse(paramsDeserialized);
+          if (!paramsValidationResult.success) {
+            traceError({
+              message: "Invalid tool params",
+              toolCall,
+              error: paramsValidationResult.error,
+            });
+            return {
+              ...toolCallResultBase,
+              output: {
+                error: {
+                  message: "Invalid tool params",
+                  params: toolCall.params,
+                  error: paramsValidationResult.error,
+                },
+              },
+            };
+          }
+          const toolResultPromise = toolExecutor.execute(
+            paramsValidationResult.data,
+          );
+          return toolResultPromise.then((toolResult) => ({
+            ...toolCallResultBase,
+            output: toolResult,
+          }));
+        },
+      ),
+    );
+    return toolCallResultList;
+  };
+
+  const runIteration = async <ApiResponse, ApiItemData>(
     threadId: string,
+    prevApiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
+    activeToolCalls: LlmLoopContentStorage.LlmItemToolCall[],
     messages: LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[],
     connectors: Connectors<ApiResponse, ApiItemData>,
   ): Promise<void> => {
-    const llmRequest: InputUser = {
+    const inputUser: InputUser = {
       messages: messages.map((qItem) => qItem.data.message),
     };
-    const prevApiItems =
-      await connectors.contentStorage.getApiItems<ApiItemData>(threadId);
+    const toolResults = await executeToolCalls(activeToolCalls);
     const finalRequest = await assembleNextLlmCall(
       threadId,
-      llmRequest,
+      inputUser,
       prevApiItems.length === 0,
+      toolResults,
       connectors,
     );
     const finalRequestApiItems =
@@ -234,15 +379,26 @@ export namespace LlmLoop {
         await connectors.statusStorage.getExecutionStatus(threadId);
       const pendingMessageQueueItems =
         await connectors.statusStorage.runPendingUserMessages(threadId);
+      const lastApiItems =
+        await connectors.contentStorage.getApiItems<ApiItemData>(threadId);
+      const lastResponse = await getLastResponse(lastApiItems, connectors);
+      const activeToolCalls = getActiveToolCalls(lastResponse);
       const isAlreadyRunning =
         executionStatus.lastStarted > executionStatus.lastEnded;
       const shouldContinue =
         !isAlreadyRunning &&
         (pendingMessageQueueItems.length > 0 ||
+          activeToolCalls.length > 0 ||
           executionStatus.lastResult ===
             LlmLoopStatusStorage.ExecutionResult.NeedsIteration);
       if (!shouldContinue) break;
-      await checkNextIteration(threadId, pendingMessageQueueItems, connectors);
+      await runIteration(
+        threadId,
+        lastApiItems,
+        activeToolCalls,
+        pendingMessageQueueItems,
+        connectors,
+      );
     }
   };
 }

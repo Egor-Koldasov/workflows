@@ -1,5 +1,3 @@
-// Separate storage of a LLM data and a state?
-
 import { LlmLoop } from "./agent.ts";
 
 export namespace LlmLoopContentStorage {
@@ -9,6 +7,7 @@ export namespace LlmLoopContentStorage {
   export type LlmProviderApiItem<ApiItemData> = {
     id: string;
     model?: string;
+    isGenerated: boolean;
     providerApiName: ProviderApiName;
     providerApiData: ApiItemData;
   };
@@ -47,6 +46,19 @@ export namespace LlmLoopContentStorage {
     description: string;
     parameters: unknown;
   };
+  export type LlmItemToolCall = {
+    id: string;
+    callId: string;
+    type: LlmChatItemType.ToolCall;
+    name: string;
+    params: string;
+  };
+  export type LlmItemToolCallResult = {
+    id: string;
+    callId: string;
+    type: LlmChatItemType.ToolCallResult;
+    output: unknown;
+  };
   export type LlmItemUnsupported = {
     id: string;
     type: LlmChatItemType.Unsupported;
@@ -55,6 +67,8 @@ export namespace LlmLoopContentStorage {
     | LlmItemMessage
     | LlmItemReasoning
     | LlmItemToolDefinition
+    | LlmItemToolCall
+    | LlmItemToolCallResult
     | LlmItemUnsupported;
 
   export type ProviderStorageAdapter<ApiResponse, ApiItemData> = {
