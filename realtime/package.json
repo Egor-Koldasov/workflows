@@ -1,0 +1,24 @@
+{
+  "name": "@workflows/realtime",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=../.env --import tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@audio/mic": "^2.0.0",
+    "@audio/speaker": "^2.5.1",
+    "@ennuicastr/webrtcaec3.js": "^0.3.0",
+    "openai": "^7.73.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

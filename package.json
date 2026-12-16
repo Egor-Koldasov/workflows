@@ -6,7 +6,8 @@
     "core",
     "server",
     "frontend",
-    "connector"
+    "connector",
+    "realtime"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
@@ -17,7 +18,8 @@
     "notifications": "npm run notifications -w server",
     "web": "npm run dev -w frontend",
     "test": "npm test -w server",
-    "connector": "npm run start -w connector"
+    "connector": "npm run start -w connector",
+    "realtime": "npm run start -w realtime"
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
