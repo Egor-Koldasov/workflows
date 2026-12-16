@@ -110,8 +110,8 @@ export namespace LlmLoop {
   };
 
   const findToolByName = (
-    name: string,
     tools: LlmLoopTools.ToolPair<unknown>[],
+    name: string,
   ): LlmLoopTools.ToolPair<unknown> | null =>
     tools.find(([tool]) => tool.name === name) ?? null;
 
@@ -137,9 +137,9 @@ export namespace LlmLoop {
   });
 
   const getPrefixContinuation = async (
+    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
     threadId: string,
     toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
-    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystemContinuation> => {
     return {
       type: InputPrefixType.Continuation,
@@ -153,32 +153,32 @@ export namespace LlmLoop {
   };
 
   const assemblePrefix = async (
+    tools: LlmLoopTools.ToolPair<unknown>[],
+    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
     threadId: string,
     isEmpty: boolean,
     toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
-    tools: LlmLoopTools.ToolPair<unknown>[],
-    statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystem> => {
     const prefix = !isEmpty
-      ? await getPrefixContinuation(threadId, toolResults, statusStorageAdapter)
+      ? await getPrefixContinuation(statusStorageAdapter, threadId, toolResults)
       : await getPrefixReset(tools);
     return prefix;
   };
 
   const assembleNextLlmCall = async <ApiResponse, ApiItemData>(
+    config: Config,
+    connectors: Connectors<ApiResponse, ApiItemData>,
     threadId: string,
     llmRequest: InputUser,
     isEmpty: boolean,
     toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
-    config: Config,
-    connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
     const prefix = await assemblePrefix(
+      config.tools,
+      connectors.statusStorage,
       threadId,
       isEmpty,
       toolResults,
-      config.tools,
-      connectors.statusStorage,
     );
     const finalRequest: AssembledInput = {
       system: prefix,
@@ -204,8 +204,8 @@ export namespace LlmLoop {
   };
 
   const getLastResponse = async <ApiResponse, ApiItemData>(
-    apiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     connectors: Connectors<ApiResponse, ApiItemData>,
+    apiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
   ): Promise<LlmLoopContentStorage.LlmChatItem[]> => {
     let firstIndex = -1;
     for (let i = apiItems.length - 1; i >= 0; i--) {
@@ -242,15 +242,15 @@ export namespace LlmLoop {
   };
 
   const executeToolCalls = async (
-    toolCalls: LlmLoopContentStorage.LlmItemToolCall[],
     tools: LlmLoopTools.ToolPair<unknown>[],
+    toolCalls: LlmLoopContentStorage.LlmItemToolCall[],
   ): Promise<LlmLoopContentStorage.LlmItemToolCallResult[]> => {
     const toolCallResultList = await Promise.all(
       toolCalls.map(
         async (
           toolCall,
         ): Promise<LlmLoopContentStorage.LlmItemToolCallResult> => {
-          const toolPair = findToolByName(toolCall.name, tools);
+          const toolPair = findToolByName(tools, toolCall.name);
           const toolCallResultBase = {
             id: newUuid(),
             callId: toolCall.callId,
@@ -324,24 +324,24 @@ export namespace LlmLoop {
   };
 
   const runIteration = async <ApiResponse, ApiItemData>(
+    config: Config,
+    connectors: Connectors<ApiResponse, ApiItemData>,
     threadId: string,
     prevApiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     activeToolCalls: LlmLoopContentStorage.LlmItemToolCall[],
     messages: LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[],
-    config: Config,
-    connectors: Connectors<ApiResponse, ApiItemData>,
   ): Promise<void> => {
     const inputUser: InputUser = {
       messages: messages.map((qItem) => qItem.data.message),
     };
-    const toolResults = await executeToolCalls(activeToolCalls, config.tools);
+    const toolResults = await executeToolCalls(config.tools, activeToolCalls);
     const finalRequest = await assembleNextLlmCall(
+      config,
+      connectors,
       threadId,
       inputUser,
       prevApiItems.length === 0,
       toolResults,
-      config,
-      connectors,
     );
     const finalRequestApiItems =
       connectors.apiProvider.storageAdapter.buildApiItemsFromAssembledInput(
@@ -388,9 +388,9 @@ export namespace LlmLoop {
   };
 
   export const wakeUp = async <ApiResponse, ApiItemData>(
-    userId: string,
     config: Config,
     connectors: Connectors<ApiResponse, ApiItemData>,
+    userId: string,
   ) => {
     const threadId = await connectors.statusStorage.leaseMainThread(userId);
 
@@ -401,7 +401,7 @@ export namespace LlmLoop {
         await connectors.statusStorage.runPendingUserMessages(threadId);
       const lastApiItems =
         await connectors.contentStorage.getApiItems<ApiItemData>(threadId);
-      const lastResponse = await getLastResponse(lastApiItems, connectors);
+      const lastResponse = await getLastResponse(connectors, lastApiItems);
       const activeToolCalls = getActiveToolCalls(lastResponse);
       const isAlreadyRunning =
         executionStatus.lastStarted > executionStatus.lastEnded;
@@ -413,12 +413,12 @@ export namespace LlmLoop {
             LlmLoopStatusStorage.ExecutionResult.NeedsIteration);
       if (!shouldContinue) break;
       await runIteration(
+        config,
+        connectors,
         threadId,
         lastApiItems,
         activeToolCalls,
         pendingMessageQueueItems,
-        config,
-        connectors,
       );
     }
   };

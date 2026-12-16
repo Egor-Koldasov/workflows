@@ -132,12 +132,12 @@ export class Assistant {
       const device = this.devices && deviceTools(this.devices, this.provider);
       if (device) tools.push(...device.tools);
       return LlmLoop.wakeUp(
-        this.userId,
         { tools },
         {
           ...storage,
           apiProvider: device?.apiProvider ?? this.provider,
         },
+        this.userId,
       );
     };
     while (await this.store.runNext(this.userId, execute)) {
