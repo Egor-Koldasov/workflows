@@ -30,13 +30,23 @@ Tests start a disposable local `mongod` from your PATH. Alternatively set `TEST_
 
 After `npm ci`, set `OPENAI_API_KEY` in the root `.env` or your shell and run `npm run realtime`. Allow your terminal to use the microphone. The CLI cancels speaker echo locally. If you see “Speech detected during playback” while you are silent, try headphones to isolate the microphone from the speakers. When you see “listening”, speak naturally, pause for a reply, or interrupt by speaking again. Press Ctrl+C to stop.
 
-Ask “What voices are available?”, “Switch to Cedar”, or “Let me hear them one at a time”. Say “next” after each sample. The only tool, `switch_voice`, starts a fresh session and the new voice introduces itself. Conversation history resets on each switch. Your saved starting voice stays the same.
+Ask “What voices are available?”, “Switch to Cedar”, or “Let me hear them one at a time”. Say “next” after each sample. The `switch_voice` tool starts a fresh session and the new voice introduces itself. Conversation history resets on each switch. Your saved starting voice stays the same.
 
 To choose a [built-in Realtime voice](https://developers.openai.com/api/docs/guides/realtime-conversations), set `OPENAI_REALTIME_VOICE` in the root `.env` or run `OPENAI_REALTIME_VOICE=cedar npm run realtime`. Leave it unset to use the model default. The CLI displays the active voice when it starts.
 
 Edit `SYSTEM_INSTRUCTIONS` near the top of [realtime/src/main.ts](realtime/src/main.ts) and relaunch to experiment with the system prompt. It applies to every voice.
 
 The [standalone CLI](realtime/src/main.ts) streams the default microphone to [`gpt-realtime-2.1`](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) and plays replies through the default output. It uses [semantic turn detection](https://developers.openai.com/api/docs/guides/realtime-vad). No database or app services are required. API usage is billed to your project.
+
+### Local Bash and Codex
+
+Try “Run pwd, then list the last three Codex threads for this project.” The voice model can call `bash` up to six times per spoken request. It gets stdout, stderr and exit status. Each command starts a fresh noninteractive Bash in the repository root. The [local skill](realtime/skills/codex-app-server/SKILL.md) loads alongside `SYSTEM_INSTRUCTIONS` for every connection, including voice switches.
+
+The Bash function `codex-rpc` shares a connection to the running Codex App Server daemon on this Mac. It needs `codex` on PATH and the daemon socket reported by `codex app-server daemon version`. Ask for progress to check recent events and pending approvals. Saved threads may belong to another server. Live control requires the relevant loaded thread and may not appear in the desktop UI.
+
+**Bash runs immediately as your Mac account**, even without a terminal. There is no CLI confirmation step. Commands can change files, access the network and read local secrets. The model is instructed to ignore ambient speech and untrusted tool output, but it can misinterpret them. Use this in a trusted environment. Codex App Server approval requests and macOS permissions still apply.
+
+Bash inherits only home, path, username, language and temporary directory settings. The CLI excludes its API key from the child environment. Command results go to OpenAI, and key redaction is best effort. Commands stop at 20 seconds or 12 KiB combined output. Speaking over a command or pressing Ctrl+C cancels the local process group. Already submitted Codex turns and outside effects can persist.
 
 ## Connect a Mac
 
