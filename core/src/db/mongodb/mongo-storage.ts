@@ -6,6 +6,7 @@ import {
 } from "../memory/memory-storage.ts";
 import {
   LlmLoopContentStorage as Content,
+  LlmLoopContentStorage,
   LlmLoopStatusStorage as Status,
 } from "../../design/storage.ts";
 
@@ -32,19 +33,10 @@ const initialStatus = {
 
 // A turn gets a private snapshot. Other clients may enqueue while it runs.
 // Only the current lease holder can commit a batch or release the thread.
-class MongoContentStorage extends MemoryContentStorage {
-  private firstBatch = true;
-
-  constructor(
-    private threads: Collection<MongoThread>,
-    private owner: { _id: string; "lease.token": string },
-    private pendingId: string,
-    items: Item[],
-  ) {
-    super();
-    this.apiItems.set(owner._id, items);
-  }
-
+class MongoContentStorage
+  implements LlmLoopContentStorage.ContentStorageAdapter
+{
+  constructor(private db: Db) {}
   override async appendApiItems<T>(
     id: string,
     items: Content.LlmProviderApiItem<T>[],
