@@ -44,8 +44,12 @@ statusStorage.getThread("egor").userMessageQueue.push({
   },
 });
 
-LlmLoop.wakeUp("egor", {
-  apiProvider: new OpenaiAdapter(),
-  contentStorage: new MemoryContentStorage(),
-  statusStorage: statusStorage,
-});
+LlmLoop.wakeUp(
+  "egor",
+  { tools: LlmLoop.baseTools() },
+  {
+    apiProvider: new OpenaiAdapter(),
+    contentStorage: new MemoryContentStorage(),
+    statusStorage: statusStorage,
+  },
+);

@@ -60,5 +60,5 @@ export const sendUserMessage = async (text: string) => {
     },
   });
 
-  await LlmLoop.wakeUp(threadId, connectors);
+  await LlmLoop.wakeUp(threadId, { tools: LlmLoop.baseTools() }, connectors);
 };

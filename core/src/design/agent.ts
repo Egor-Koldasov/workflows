@@ -88,23 +88,32 @@ export namespace LlmLoop {
 
   export type Connectors<ApiResponse, ApiItemData> = {
     apiProvider: LlmLoopProvider.ProviderAdapter<ApiResponse, ApiItemData>;
-    additionalTools?: LlmLoopTools.ToolPair<any>[];
     contentStorage: LlmLoopContentStorage.ContentStorageAdapter;
     statusStorage: LlmLoopStatusStorage.StatusStorageAdapter;
   };
 
+  export type Config = {
+    /**
+     * TODO:
+     * 1. Allow passing tool definitions when calling LlmLoop (wakeUp).
+     * 2. Keep track of the passed tools.
+     * 2.1. Don't repeat tools definitions that already exist in the prefix.
+     * 2.2. Define new tools in the prefix with "additional_tools" and similar functionality (pass the required data to the provider adapter).
+     * 2.3. Disable removed tool definitions. Research how to disable the tools without breaking cache.
+     */
+    tools: LlmLoopTools.ToolPair<any>[];
+  };
+
   // # Functions
-  const getAllTools = (): LlmLoopTools.ToolPair<any>[] => {
+  export const baseTools = (): LlmLoopTools.ToolPair<any>[] => {
     return [timeTool];
   };
 
   const findToolByName = (
     name: string,
-    additionalTools: LlmLoopTools.ToolPair<any>[],
+    tools: LlmLoopTools.ToolPair<unknown>[],
   ): LlmLoopTools.ToolPair<unknown> | null =>
-    [...getAllTools(), ...additionalTools].find(
-      ([tool]) => tool.name === name,
-    ) ?? null;
+    tools.find(([tool]) => tool.name === name) ?? null;
 
   const getSystemPrompt = async (): Promise<string[]> => [
     "Act like Marvin from the Hitchhiker's guide.",
@@ -119,12 +128,12 @@ export namespace LlmLoop {
     return [];
   };
 
-  const getPrefixReset = async (): Promise<InputSystemReset> => ({
+  const getPrefixReset = async (
+    tools: LlmLoopTools.ToolPair<unknown>[],
+  ): Promise<InputSystemReset> => ({
     type: InputPrefixType.Reset,
     systemPrompt: await getSystemPrompt(),
-    addedToolDefinitions: getAllTools().map(
-      ([toolDefinition]) => toolDefinition,
-    ),
+    addedToolDefinitions: tools.map(([toolDefinition]) => toolDefinition),
   });
 
   const getPrefixContinuation = async (
@@ -147,11 +156,12 @@ export namespace LlmLoop {
     threadId: string,
     isEmpty: boolean,
     toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
+    tools: LlmLoopTools.ToolPair<unknown>[],
     statusStorageAdapter: LlmLoopStatusStorage.StatusStorageAdapter,
   ): Promise<InputSystem> => {
     const prefix = !isEmpty
       ? await getPrefixContinuation(threadId, toolResults, statusStorageAdapter)
-      : await getPrefixReset();
+      : await getPrefixReset(tools);
     return prefix;
   };
 
@@ -160,12 +170,14 @@ export namespace LlmLoop {
     llmRequest: InputUser,
     isEmpty: boolean,
     toolResults: LlmLoopContentStorage.LlmItemToolCallResult[],
+    config: Config,
     connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
     const prefix = await assemblePrefix(
       threadId,
       isEmpty,
       toolResults,
+      config.tools,
       connectors.statusStorage,
     );
     const finalRequest: AssembledInput = {
@@ -231,14 +243,14 @@ export namespace LlmLoop {
 
   const executeToolCalls = async (
     toolCalls: LlmLoopContentStorage.LlmItemToolCall[],
-    additionalTools: LlmLoopTools.ToolPair<any>[],
+    tools: LlmLoopTools.ToolPair<unknown>[],
   ): Promise<LlmLoopContentStorage.LlmItemToolCallResult[]> => {
     const toolCallResultList = await Promise.all(
       toolCalls.map(
         async (
           toolCall,
         ): Promise<LlmLoopContentStorage.LlmItemToolCallResult> => {
-          const toolPair = findToolByName(toolCall.name, additionalTools);
+          const toolPair = findToolByName(toolCall.name, tools);
           const toolCallResultBase = {
             id: newUuid(),
             callId: toolCall.callId,
@@ -316,37 +328,21 @@ export namespace LlmLoop {
     prevApiItems: LlmLoopContentStorage.LlmProviderApiItem<ApiItemData>[],
     activeToolCalls: LlmLoopContentStorage.LlmItemToolCall[],
     messages: LlmLoopStatusStorage.QueueItem<LlmLoopStatusStorage.UserMessage>[],
+    config: Config,
     connectors: Connectors<ApiResponse, ApiItemData>,
   ): Promise<void> => {
     const inputUser: InputUser = {
       messages: messages.map((qItem) => qItem.data.message),
     };
-    const { additionalTools = [] } = connectors;
-    const toolResults = await executeToolCalls(
-      activeToolCalls,
-      additionalTools,
-    );
+    const toolResults = await executeToolCalls(activeToolCalls, config.tools);
     const finalRequest = await assembleNextLlmCall(
       threadId,
       inputUser,
       prevApiItems.length === 0,
       toolResults,
+      config,
       connectors,
     );
-    // Existing main threads need new tools too. Only declare each name once.
-    if (messages.length && additionalTools.length) {
-      const missing = new Map(
-        additionalTools.map(([tool]) => [tool.name, tool]),
-      );
-      for (const item of prevApiItems) {
-        const part =
-          connectors.apiProvider.storageAdapter.apiItemToLlmChatItem(item);
-        if (part.type === LlmLoopContentStorage.LlmChatItemType.ToolDefinition)
-          missing.delete(part.name);
-        if (!missing.size) break;
-      }
-      finalRequest.system.addedToolDefinitions.push(...missing.values());
-    }
     const finalRequestApiItems =
       connectors.apiProvider.storageAdapter.buildApiItemsFromAssembledInput(
         finalRequest,
@@ -393,6 +389,7 @@ export namespace LlmLoop {
 
   export const wakeUp = async <ApiResponse, ApiItemData>(
     userId: string,
+    config: Config,
     connectors: Connectors<ApiResponse, ApiItemData>,
   ) => {
     const threadId = await connectors.statusStorage.leaseMainThread(userId);
@@ -420,6 +417,7 @@ export namespace LlmLoop {
         lastApiItems,
         activeToolCalls,
         pendingMessageQueueItems,
+        config,
         connectors,
       );
     }

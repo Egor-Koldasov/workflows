@@ -1,5 +1,4 @@
 import { LlmLoop } from "../../core/src/design/agent.ts";
-import { timeTool } from "../../core/src/tools/timeTool.ts";
 import {
   LlmLoopContentStorage as Content,
   LlmLoopStatusStorage as Status,
@@ -42,7 +41,6 @@ export class Assistant {
     const queue = row?.queue ?? [];
     // Before the first response, show the model configured by OpenaiAdapter.
     let model = "gpt-6.3-astra";
-    const tools = new Set<string>();
     const entries: Entry[] = [];
     const calls = new Map<string, Extract<Entry, { role: "tool" }>>();
     for (const item of items) {
@@ -51,9 +49,6 @@ export class Assistant {
         item as Content.LlmProviderApiItem<OpenaiResponsesApiItem>,
       );
       switch (part.type) {
-        case Content.LlmChatItemType.ToolDefinition:
-          if (!deviceToolNames.includes(part.name)) tools.add(part.name);
-          break;
         case Content.LlmChatItemType.Message:
           if (part.role !== Content.LlmChatItemRole.Developer) {
             entries.push({ id: part.id, role: part.role, text: text(part) });
@@ -97,7 +92,7 @@ export class Assistant {
       setup: {
         model,
         tools: [
-          ...(tools.size ? tools : [timeTool[0].name]),
+          ...LlmLoop.baseTools().map(([definition]) => definition.name),
           ...(this.devices ? deviceToolNames : []),
         ],
       },
@@ -132,13 +127,19 @@ export class Assistant {
   }
 
   private async drain() {
-    const execute = (storage: TurnStorage) =>
-      LlmLoop.wakeUp(this.userId, {
-        ...storage,
-        ...(this.devices
-          ? deviceTools(this.devices, this.provider)
-          : { apiProvider: this.provider }),
-      });
+    const execute = (storage: TurnStorage) => {
+      const tools = LlmLoop.baseTools();
+      const device = this.devices && deviceTools(this.devices, this.provider);
+      if (device) tools.push(...device.tools);
+      return LlmLoop.wakeUp(
+        this.userId,
+        { tools },
+        {
+          ...storage,
+          apiProvider: device?.apiProvider ?? this.provider,
+        },
+      );
+    };
     while (await this.store.runNext(this.userId, execute)) {
       // Check once more after releasing the lease for concurrent arrivals.
     }

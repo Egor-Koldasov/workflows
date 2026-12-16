@@ -97,5 +97,5 @@ export function deviceTools(devices: Devices, provider: Provider) {
       return provider.executeLlmRequest(prefix, input);
     },
   };
-  return { apiProvider, additionalTools: [list, computer] };
+  return { apiProvider, tools: [list, computer] };
 }
