@@ -2,28 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAudio } from "../src/audio.ts";
 
-test("six seconds of irregular PCM chunks play in order and interruptions discard only the old reply", async (t) => {
+test("Live plays ordered frames, drops stale backlog and clears on switch", async (t) => {
   const stream = await createAudio();
   t.after(() => stream.close());
-  const pcm = Buffer.alloc(6 * 24000 * 2);
+  const pcm = Buffer.alloc(20 * 960);
   for (let i = 0; i < pcm.length; i++) pcm[i] = i % 251;
+  stream.append(Buffer.alloc(1000, 1));
   for (let i = 0; i < pcm.length; i += 3142)
-    stream.append("first", 0, pcm.subarray(i, i + 3142));
-  const blocks = Array.from({ length: 300 }, () => stream.render());
+    stream.append(pcm.subarray(i, i + 3142));
+  const blocks = Array.from({ length: 20 }, () => stream.render());
   assert.deepEqual(Buffer.concat(blocks), pcm);
-  assert.equal(stream.interrupt(), undefined);
-
-  stream.append("second", 1, pcm);
-  stream.render();
-  assert.deepEqual(stream.interrupt(), {
-    item_id: "second",
-    content_index: 1,
-    audio_end_ms: 20,
-  });
-  stream.append("second", 1, pcm);
   assert.deepEqual(stream.render(), Buffer.alloc(960));
-  stream.append("third", 0, pcm);
-  assert.deepEqual(stream.render(), pcm.subarray(0, 960));
+  stream.append(pcm);
+  stream.clear();
+  stream.append(Buffer.alloc(960, 42));
+  assert.deepEqual(stream.render(), Buffer.alloc(960, 42));
+  assert.deepEqual(stream.render(), Buffer.alloc(960));
 });
 
 test("delayed speaker echo is attenuated while an independent mic signal passes", async (t) => {
@@ -50,7 +44,7 @@ test("delayed speaker echo is attenuated while an independent mic signal passes"
     local = 0,
     transmitted = 0;
   for (let i = 0; i < 300; i++) {
-    if (i < 200) stream.append("one", 0, noise());
+    if (i < 200) stream.append(noise());
     const block = stream.render();
     const copy = Buffer.alloc(960);
     for (let j = 0; j < 960; j += 2)

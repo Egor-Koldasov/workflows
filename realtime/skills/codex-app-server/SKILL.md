@@ -1,3 +1,8 @@
+---
+name: codex-app-server
+description: Manage local Codex projects and threads, send tasks, check progress and handle pending approvals through the Codex App Server.
+---
+
 # Codex App Server
 
 Use Bash's `codex-rpc METHOD 'JSON'` helper for explicit Codex requests. Pass the parameters as single-line JSON. This is bidirectional JSON-RPC, not a shell verb per action. The helper shares a connection to this Mac's running daemon (WebSocket on socketPath from `codex app-server daemon version`), sends initialize with experimentalApi then initialized, matches IDs and collects events. No desktop UI guarantee.

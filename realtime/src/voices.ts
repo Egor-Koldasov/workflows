@@ -1,5 +1,7 @@
 export const voices =
-  "alloy ash ballad coral echo sage shimmer verse marin cedar".split(" ");
+  "alloy ash ballad coral echo sage shimmer verse marin cedar beacon bossa brise calandria cinder compas delta destello flitz gleam halo harema hornero juni luciernaga meridian nira noeul nuri pearl quartz ripple shida sillage stone tempo vesper willow".split(
+    " ",
+  );
 
 export function voiceTool(current: string) {
   const next = voices[(voices.indexOf(current) + 1) % voices.length];

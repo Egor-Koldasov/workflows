@@ -20,33 +20,54 @@ Switch between **Chat** and **JSON** in the header. The JSON view shows a separa
 | `npm run api`                         | Fastify API and loop worker on 3000                       |
 | `npm run notifications`               | Server-sent events on 3001                                |
 | `npm run connector`                   | Share this Mac with the assistant until you stop it       |
-| `npm run realtime`                    | Talk directly to OpenAI Realtime from the terminal        |
+| `npm run realtime`                    | Talk to GPT-Live 1.1 from the terminal                    |
 | `npm run typecheck` / `npm run build` | All workspaces                                            |
 | `npm test`                            | Integration tests with real MongoDB and a simulated model |
 
 Tests start a disposable local `mongod` from your PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`.
 
-## Talk to Realtime on a Mac
+## Talk to GPT-Live on a Mac
 
-After `npm ci`, set `OPENAI_API_KEY` in the root `.env` or your shell and run `npm run realtime`. Allow your terminal to use the microphone. The CLI cancels speaker echo locally. If you see “Speech detected during playback” while you are silent, try headphones to isolate the microphone from the speakers. When you see “listening”, speak naturally, pause for a reply, or interrupt by speaking again. Press Ctrl+C to stop.
+After `npm ci`, set `OPENAI_API_KEY` in the root `.env` or your shell. Run `npm run realtime`, allow microphone access and wait for “listening”. Press Ctrl+C to exit. No database or other app services are required.
 
-Ask “What voices are available?”, “Switch to Cedar”, or “Let me hear them one at a time”. Say “next” after each sample. The `switch_voice` tool starts a fresh session and the new voice introduces itself. Conversation history resets on each switch. Your saved starting voice stays the same.
+The CLI streams mono 24 kHz audio over a [Live WebSocket](https://developers.openai.com/api/docs/guides/voice-websockets?api=live). It keeps listening while speaking or running tools. Try “Count slowly to twenty”, say “mm-hmm” as it counts, then “Wait, start at ten instead.” Live decides when to yield. Acknowledgments and interruptions can be misinterpreted. Echo cancellation runs locally. Try headphones if the microphone picks up replies. Network stalls can clip speech because playback discards backlog over 400 ms.
 
-To choose a [built-in Realtime voice](https://developers.openai.com/api/docs/guides/realtime-conversations), set `OPENAI_REALTIME_VOICE` in the root `.env` or run `OPENAI_REALTIME_VOICE=cedar npm run realtime`. Leave it unset to use the model default. The CLI displays the active voice when it starts.
+The existing `OPENAI_REALTIME_VOICE` setting still selects the starting voice. Echo works. Leave it blank for Marin or try `OPENAI_REALTIME_VOICE=cedar npm run realtime`. Ask “What voices are available?”, “Switch to Cedar”, or “Let me hear them one at a time”, then “next”. A [voice change](https://developers.openai.com/api/docs/guides/live-conversations) opens a fresh session and clears the conversation. Check the terminal for the new voice before speaking again. Switching leaves your saved setting alone.
 
-Edit `SYSTEM_INSTRUCTIONS` near the top of [realtime/src/main.ts](realtime/src/main.ts) and relaunch to experiment with the system prompt. It applies to every voice.
-
-The [standalone CLI](realtime/src/main.ts) streams the default microphone to [`gpt-realtime-2.1`](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) and plays replies through the default output. It uses [semantic turn detection](https://developers.openai.com/api/docs/guides/realtime-vad). No database or app services are required. API usage is billed to your project.
+Edit `SYSTEM_INSTRUCTIONS` in [live.ts](realtime/src/live.ts) to adjust delivery, interruptions and delegation. Relaunch to apply changes.
 
 ### Local Bash and Codex
 
-Try “Run pwd, then list the last three Codex threads for this project.” The voice model can call `bash` up to six times per spoken request. It gets stdout, stderr and exit status. Each command starts a fresh noninteractive Bash in the repository root. The [local skill](realtime/skills/codex-app-server/SKILL.md) loads alongside `SYSTEM_INSTRUCTIONS` for every connection, including voice switches.
+[GPT-Live 1.1](https://developers.openai.com/api/docs/models/gpt-live-1.1) handles conversation. OpenAI bills the voice session by duration, including quiet time. When Live [delegates](https://developers.openai.com/api/docs/guides/live-delegation), the CLI sends the latest user speech, recent timestamped transcript context and the previous backend summary to the model configured in [backend.ts](realtime/src/backend.ts) via Responses. Backend calls are billed separately. Both use `store: false`. The CLI keeps its working context in memory and writes local traces as described below.
+
+Try “Run echo pineapple and tell me the result.” The [backend](realtime/src/backend.ts) selects voice changes or runs up to six Bash commands per delegated request. Each command starts a fresh noninteractive shell in the repository root. Only delegated work uses the backend. Requests run in order while audio continues.
+
+Try “Print a three-line answer in the terminal only.” The backend calls `echo_text` to write literal text to stdout once, adding a final newline if needed. Status messages go to stderr. The CLI sends Live a silent completion notice and keeps the printed text out of the spoken reply. Live can still acknowledge the request.
+
+### Local skills
+
+At startup the CLI discovers `realtime/skills/<folder>/SKILL.md` files. Both models see the names and descriptions. The backend calls `load_skill` before using a matching guide. The guide enters only that request’s tool loop. Edit the [Codex App Server guide](realtime/skills/codex-app-server/SKILL.md) or add another folder and relaunch. Start each guide with single-line fields within the first 2 KiB, for example
+
+```markdown
+---
+name: project-notes
+description: Look up project notes in the local repository.
+---
+
+Read the requested notes and summarize the relevant sections.
+```
 
 The Bash function `codex-rpc` shares a connection to the running Codex App Server daemon on this Mac. It needs `codex` on PATH and the daemon socket reported by `codex app-server daemon version`. Ask for progress to check recent events and pending approvals. Saved threads may belong to another server. Live control requires the relevant loaded thread and may not appear in the desktop UI.
 
 **Bash runs immediately as your Mac account**, even without a terminal. There is no CLI confirmation step. Commands can change files, access the network and read local secrets. The model is instructed to ignore ambient speech and untrusted tool output, but it can misinterpret them. Use this in a trusted environment. Codex App Server approval requests and macOS permissions still apply.
 
-Bash inherits only home, path, username, language and temporary directory settings. The CLI excludes its API key from the child environment. Command results go to OpenAI, and key redaction is best effort. Commands stop at 20 seconds or 12 KiB combined output. Speaking over a command or pressing Ctrl+C cancels the local process group. Already submitted Codex turns and outside effects can persist.
+Bash inherits only home, path, username, language and temporary directory settings. The CLI excludes its API key from the child environment. Command results go to OpenAI, and key redaction is best effort. Commands stop at 20 seconds or 12 KiB combined output. Speaking over a reply leaves running work alone. Press Ctrl+C to exit and cancel the local process group. Already submitted Codex turns and outside effects can persist.
+
+### Daily voice traces
+
+The CLI appends to `realtime/traces/YYYY-MM-DD.jsonl` by default, rolling over at local midnight. Each line has a UTC time and run ID. Follow `session` and `delegation` through transcript snippets, `backend.input` (user text, recent context and previous result), model requests, usage, timings, tool arguments and bounded results, errors, final answers and Live updates. Skill calls record the name and load status. To follow today’s file from the repository root, run `tail -f "realtime/traces/$(date +%F).jsonl"` after startup.
+
+The gitignored folder and files are owner-only. Traces exclude raw audio, request headers, hidden reasoning and skill bodies. Secret redaction is best effort. Transcripts, commands and printed text can still contain private data. Delete old files when no longer needed. A trace write failure warns once and leaves voice running.
 
 ## Connect a Mac
 

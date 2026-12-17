@@ -25,24 +25,31 @@ function mono(pcm: Uint8Array) {
 }
 
 export async function createAudio() {
-  // AEC3 runs internally at 48 kHz. Realtime and both devices use 24 kHz PCM.
+  // AEC3 runs internally at 48 kHz. Live and both devices use 24 kHz PCM.
   const { AEC3 } = await WebRtcAec3();
   const echo = new AEC3(48000, 1, 1);
   const queue: Buffer[] = [];
-  let reply:
-    | {
-        item_id: string;
-        content_index: number;
-        bytes: number;
-        interrupted: boolean;
-      }
-    | undefined;
+  let queued = 0;
+  // Live streams speech and silence in order. Bound playout lag after network
+  // stalls without interpreting overlapping user speech as a cancellation.
+  const limit = 400 * bytesPerMs;
 
   return {
-    append(item_id: string, content_index: number, pcm: Buffer) {
-      if (reply?.item_id !== item_id)
-        reply = { item_id, content_index, bytes: 0, interrupted: false };
-      if (!reply.interrupted) queue.push(pcm);
+    append(pcm: Buffer) {
+      queue.push(pcm);
+      queued += pcm.length;
+      while (queued > limit) {
+        const head = queue[0];
+        const drop = Math.min(queued - limit, head.length);
+        if (drop === head.length) queue.shift();
+        else queue[0] = head.subarray(drop);
+        queued -= drop;
+      }
+    },
+
+    clear() {
+      queue.length = 0;
+      queued = 0;
     },
 
     // Feed the canceller what goes to the device, including silence between turns.
@@ -56,7 +63,7 @@ export async function createAudio() {
         if (n === head.length) queue.shift();
         else queue[0] = head.subarray(n);
       }
-      if (reply) reply.bytes += filled;
+      queued -= filled;
       echo.analyze(mono(block), rates);
       return block;
     },
@@ -69,18 +76,6 @@ export async function createAudio() {
         Math.max(-32768, Math.min(32767, Math.round(s * 32768))),
       );
       return Buffer.from(pcm.buffer);
-    },
-
-    interrupt() {
-      if (!reply || reply.interrupted) return;
-      reply.interrupted = true;
-      if (!queue.length) return;
-      queue.length = 0;
-      return {
-        item_id: reply.item_id,
-        content_index: reply.content_index,
-        audio_end_ms: Math.floor(reply.bytes / bytesPerMs),
-      };
     },
 
     close: () => echo.free(),
