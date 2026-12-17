@@ -1,7 +1,11 @@
 import type { Trace } from "./trace.ts";
 import { localSkills } from "./skills.ts";
 import type OpenAI from "openai";
-import type { ResponseInput } from "openai/resources/responses/responses";
+import type {
+  ResponseInput,
+  ResponseCreateParamsNonStreaming,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses";
 import { bash, bashTool } from "./bash.ts";
 import { parseVoice, voiceTool } from "./voices.ts";
 
@@ -64,6 +68,47 @@ export type Result = {
   muted?: boolean;
 };
 
+// Keep only the output item kinds the CLI actually consumes. The model
+// still receives its original reasoning items on subsequent calls.
+function visibleItem(item: ResponseInput[number] | ResponseOutputItem) {
+  if (item.type === "function_call") {
+    const { type, id, call_id, name, status, arguments: args } = item;
+    return { type, id, call_id, name, status, arguments: args };
+  }
+  if (item.type === "function_call_output" && typeof item.output === "string")
+    return { type: item.type, call_id: item.call_id, output: item.output };
+  if (
+    "content" in item &&
+    "role" in item &&
+    item.role === "user" &&
+    typeof item.content === "string"
+  )
+    return { role: item.role, content: item.content };
+  if (
+    item.type === "message" &&
+    item.role === "assistant" &&
+    Array.isArray(item.content)
+  ) {
+    const { type, role, content } = item;
+    const id = "id" in item ? item.id : undefined,
+      status = "status" in item ? item.status : undefined;
+    return {
+      type,
+      id,
+      role,
+      status,
+      content: content.map((part) => {
+        if (part.type === "output_text")
+          return { type: part.type, text: part.text };
+        if (part.type === "refusal")
+          return { type: part.type, refusal: part.refusal };
+        return { omitted: true };
+      }),
+    };
+  }
+  return { type: item.type, omitted: true };
+}
+
 export async function delegate(
   client: OpenAI,
   voice: string,
@@ -111,24 +156,32 @@ export async function delegate(
   for (let step = 1; ; step++) {
     signal.throwIfAborted();
     const started = performance.now();
-    trace?.("backend.request", { model: backendModel, step });
-    const response = await client.responses.create(
-      {
-        model: backendModel,
-        instructions: instructions + skills.catalog,
-        input,
-        store: false,
-        reasoning: { effort: "high" },
-        parallel_tool_calls: false,
-        tools:
-          commands.size < 6
-            ? tools
-            : tools.filter((tool) => tool.name !== "bash"),
-      },
-      { signal, timeout: 30000, maxRetries: 0 },
-    );
-    signal.throwIfAborted();
+    const body: ResponseCreateParamsNonStreaming = {
+      model: backendModel,
+      instructions: instructions + skills.catalog,
+      input,
+      store: false,
+      reasoning: { effort: "high" },
+      parallel_tool_calls: false,
+      tools:
+        commands.size < 6
+          ? tools
+          : tools.filter((tool) => tool.name !== "bash"),
+    };
+    trace?.("backend.request", {
+      model: backendModel,
+      step,
+      body: { ...body, input: input.map(visibleItem) },
+    });
+    const response = await client.responses.create(body, {
+      signal,
+      timeout: 30000,
+      maxRetries: 0,
+    });
     trace?.("backend.response", {
+      step,
+      output: response.output.map(visibleItem),
+      incomplete_details: response.incomplete_details,
       response: response.id,
       model: response.model,
       status: response.status,
@@ -137,6 +190,7 @@ export async function delegate(
       error: response.error?.code,
       text: response.output_text,
     });
+    signal.throwIfAborted();
     if (response.status !== "completed")
       throw new Error("Incomplete backend response");
     const calls = response.output.filter(

@@ -83,7 +83,19 @@ test("Codex loads its guide only in that tool loop, with traceable calls", async
   assert.match(logs.join(" "), /"loaded":true/);
   assert.match(logs.join(" "), /"stdout":"\[\]"/);
   assert.match(logs.join(" "), /"total_tokens":42/);
-  assert.doesNotMatch(logs.join(" "), /bidirectional JSON-RPC/);
+  const rows = logs.map((line) => JSON.parse(line));
+  const sent = rows.filter((row) => row.event === "backend.request");
+  assert.deepEqual(
+    sent.map((row) => row.body),
+    requests.slice(0, 3).map((line) => JSON.parse(line)),
+  );
+  assert.deepEqual(
+    sent.map((row) => row.step),
+    [1, 2, 3],
+  );
+  const returned = rows.filter((row) => row.event === "backend.response");
+  assert.equal(returned[0].output[0].name, "load_skill");
+  assert.equal(returned[2].output[0].content[0].text, "No threads.");
 });
 
 test("echo_text emits multiline terminal text literally, once, without Bash or a skill", async () => {

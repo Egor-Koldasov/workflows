@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { LiveWS } from "openai/resources/live/ws";
 import type {
+  ClientEvent,
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
@@ -106,19 +107,10 @@ export function startLive(
   let ready = false;
   let muted = false;
 
-  function retire(session: LiveWS) {
-    const started = ready;
-    ready = false;
-    if (!started || session.socket.readyState !== 1) {
-      if (session.socket.readyState < 2) session.socket.terminate();
-      return;
-    }
-    session.send({ type: "session.close" });
-    const timer = setTimeout(() => session.socket.terminate(), 5000);
-    session.once("close", () => clearTimeout(timer));
-  }
-
+  let connectionNumber = 0;
+  let retire: () => void;
   function connect(voice: string, introduce = false) {
+    const connection = ++connectionNumber;
     const session = new LiveWS(client, { handshakeTimeout: 15000 });
     current = session;
     const active = () => current === session && !lifetime.signal.aborted;
@@ -127,10 +119,23 @@ export function startLive(
     let sessionId: string | undefined;
     const trace: Trace = (event, fields) =>
       handlers.trace?.(event, {
+        connection,
         session: sessionId,
         output_muted: muted,
         ...fields,
       });
+    retire = () => {
+      const started = ready;
+      ready = false;
+      if (!started || session.socket.readyState !== 1) {
+        if (session.socket.readyState < 2) session.socket.terminate();
+        return;
+      }
+      trace("live.close");
+      session.send({ type: "session.close" });
+      const timer = setTimeout(() => session.socket.terminate(), 5000);
+      session.once("close", () => clearTimeout(timer));
+    };
     // Join fragments before redaction. Live can split a single word across events.
     const captions = new Map<
       string,
@@ -157,7 +162,45 @@ export function startLive(
       });
       if (captions.size === 1 && !current) timer = setTimeout(flush, 2000);
     }
-    trace("live.connect", { model, voice });
+    // Audio uses the separate append path below, never the trace.
+    function send(
+      message: Extract<
+        ClientEvent,
+        {
+          type:
+            | "session.start"
+            | "session.instructions.append"
+            | "session.thinking.append"
+            | "session.commentary.append";
+        }
+      >,
+    ) {
+      if (message.type === "session.start")
+        trace("live.connect", { model, voice, request: message });
+      else
+        trace("live.update", {
+          delegation: message.delegation_id,
+          type: message.type,
+          content: message.content,
+          event_id: message.event_id,
+        });
+      session.send(message);
+    }
+    session.on("event", (event) => {
+      switch (event.type) {
+        case "session.instructions.appended":
+        case "session.thinking.appended":
+        case "session.commentary.appended":
+          trace("live.accepted", {
+            type: event.type,
+            event_id: event.event_id,
+            client_event_id: event.client_event_id,
+            start_ms: event.start_ms,
+            end_ms: event.end_ms,
+          });
+          break;
+      }
+    });
     let previousResult = "";
     let previousSuppressed = false;
     function setMuted(value: boolean) {
@@ -187,8 +230,8 @@ export function startLive(
       trace("live.disconnected", { code });
       if (active()) handlers.error(`Live disconnected (${code}).`);
     });
-    session.on("session.usage.updated", ({ usage }) =>
-      trace("live.usage", { usage }),
+    session.on("session.usage.updated", ({ usage, event_id }) =>
+      trace("live.usage", { usage, event_id }),
     );
     session.once("session.closed", ({ reason, usage }) => {
       flush();
@@ -196,10 +239,25 @@ export function startLive(
       session.close();
       if (active()) handlers.error("Live session ended.");
     });
-    session.once("session.started", ({ session: settings }) => {
+    session.once("session.started", ({ session: settings, event_id }) => {
       if (!active()) return;
       sessionId = settings.id;
       trace("live.started", {
+        event_id,
+        configuration: {
+          status: settings.status,
+          model: settings.model,
+          instructions: settings.instructions,
+          audio: {
+            format: settings.audio?.format,
+            output: settings.audio?.output,
+          },
+          delegation:
+            settings.delegation?.type === "client"
+              ? settings.delegation
+              : undefined,
+          store: settings.store,
+        },
         model: settings.model,
         voice: settings.audio?.output?.voice,
       });
@@ -214,7 +272,8 @@ export function startLive(
     });
     session.on("session.input_transcript.delta", caption);
     session.on("session.output_transcript.delta", caption);
-    session.on("session.delegation.created", ({ delegation, offset_ms }) => {
+    session.on("session.delegation.created", (event) => {
+      const { delegation, offset_ms, event_id, client_event_id } = event;
       if (!active() || delegation.target !== "client") return;
       const request = log.take(delegation.id, offset_ms);
       flush();
@@ -222,12 +281,15 @@ export function startLive(
         trace(event, { delegation: delegation.id, ...fields });
       task(request ? "delegation.created" : "delegation.skipped", {
         offset_ms,
+        event_id,
+        client_event_id,
+        target: delegation.target,
       });
       if (!request) return;
 
       // Cancel Live's automatic acknowledgment before we know the task.
       // Live still decides whether the request needs a spoken update.
-      session.send({
+      send({
         type: "session.thinking.append",
         delegation_id: delegation.id,
         content:
@@ -271,7 +333,7 @@ export function startLive(
           const event_id = `output_${delegation.id}`;
           resumeEvent = result.muted || !muted ? undefined : event_id;
           if (result.muted && !muted) setMuted(true);
-          session.send({
+          send({
             type: "session.instructions.append",
             event_id,
             delegation_id: delegation.id,
@@ -280,7 +342,7 @@ export function startLive(
           return;
         }
         if (result.voice) {
-          retire(session);
+          retire();
           handlers.clear();
           connect(result.voice, true);
           return;
@@ -295,8 +357,7 @@ export function startLive(
           muted || result.silent
             ? "session.thinking.append"
             : "session.commentary.append";
-        task("live.update", { type, content: previousResult });
-        session.send({
+        send({
           type,
           delegation_id: delegation.id,
           content: previousResult,
@@ -304,7 +365,7 @@ export function startLive(
       });
     });
 
-    session.send({
+    send({
       type: "session.start",
       session: {
         model,
@@ -360,7 +421,7 @@ export function startLive(
     close() {
       if (lifetime.signal.aborted) return;
       lifetime.abort();
-      retire(current);
+      retire();
     },
   };
 }

@@ -1,3 +1,4 @@
+import { redactor } from "./redact.ts";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open } from "node:fs/promises";
@@ -6,49 +7,23 @@ import { fileURLToPath } from "node:url";
 
 export type Trace = (event: string, fields?: Record<string, unknown>) => void;
 
-// Only pass selected fields to the trace. Never serialize SDK requests,
-// exceptions, raw audio events or complete model responses.
-function redact(text: string) {
-  for (const key of ["OPENAI_API_KEY", "ACCESS_TOKEN", "CONNECTOR_TOKEN"]) {
-    const value = process.env[key];
-    if (value) text = text.replaceAll(value, "[redacted]");
-  }
-  return text
-    .replace(
-      /(?:proxy-)?authorization["']?\s*[:=]\s*["']?[^\r\n]*/gi,
-      "[redacted]",
-    )
-    .replace(
-      /\b(?:bearer\s+|sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w.+/=-]+/gi,
-      "[redacted]",
-    )
-    .replace(
-      /\b[\w-]{0,64}(?:api[_ -]?key|token|password|secret)["']?\s*(?:[:=]|\bis\b)\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "[redacted]",
-    )
-    .replace(/(\b\w{1,24}:\/\/)[^/\s@]+@/g, "$1[redacted]@")
-    .slice(0, 12288);
-}
+// Callers select model-facing fields. Never serialize SDK objects, headers or raw audio.
+const secrets = Object.entries(process.env)
+  .filter(
+    ([key, v]) =>
+      v &&
+      v.length >= 6 &&
+      /(?:API_KEY|TOKEN|PASSWORD|SECRET|PRIVATE_KEY)$/i.test(key),
+  )
+  .map(([, v]) => v!);
+const safeField = redactor(secrets);
 
-// Context entries contain individual timestamped fragments. If a credential
-// spans fragments, omit the split context rather than leaking a partial credential.
-function safeField(key: string, value: unknown) {
-  if (/^(authorization|api[_-]?key|access_token|password|secret)$/i.test(key))
-    return "[redacted]";
-  if (key === "context" && Array.isArray(value)) {
-    for (const speaker of ["user", "assistant"]) {
-      const text = value
-        .filter((row) => row[1] === speaker)
-        .map((row) => row[2])
-        .join("");
-      if (text !== redact(text)) return "[redacted]";
-    }
-  }
-  return typeof value === "string" ? redact(value) : value;
-}
+export const traceDirectory = fileURLToPath(
+  new URL("../traces", import.meta.url),
+);
 
 export function createTrace(
-  directory = fileURLToPath(new URL("../traces/", import.meta.url)),
+  directory = traceDirectory,
   now = () => new Date(),
 ) {
   directory = resolve(directory);

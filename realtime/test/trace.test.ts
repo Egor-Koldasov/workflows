@@ -71,3 +71,87 @@ test("a failed trace write does not reject or repeatedly warn", async (t) => {
   assert.equal(warn.mock.callCount(), 1);
   assert.equal(await readFile(path, "utf8"), "untouched");
 });
+
+test("new request and response fields redact nested secrets without losing safe model data", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "voice-fields-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const trace = createTrace(dir, () => new Date(2026, 11, 17));
+  trace.write("backend.request", {
+    body: {
+      instructions:
+        "Keep this instruction.\n-----BEGIN PRIVATE KEY-----\ndummybytes\n-----END PRIVATE KEY-----",
+      headers: { "X-Test": "private-header" },
+      input: [
+        {
+          role: "user",
+          content: JSON.stringify({
+            latest_user_speech: "ordinary request",
+            context: [
+              [100, "user", "sk-"],
+              [120, "user", "split-secret"],
+            ],
+          }),
+        },
+        {
+          type: "reasoning",
+          content: "never-expose",
+          encrypted_content: "never-encrypted",
+        },
+        {
+          type: "function_call",
+          arguments: JSON.stringify({
+            text: 'password="unsafe value"',
+            token: "sensitive-field",
+            nested: { api_key: "unsafe-api" },
+          }),
+        },
+        {
+          type: "function_call_output",
+          output: JSON.stringify({
+            stdout: "Cookie: sensitive-session\nnormal output",
+            stderr: "Bearer fake-secret",
+          }),
+        },
+        {
+          type: "function_call_output",
+          output: "Long guide " + "x".repeat(13000),
+        },
+      ],
+      tools: [{ name: "bash", parameters: { type: "object" } }],
+    },
+  });
+  trace.write("backend.response", {
+    output: [
+      { type: "message", content: [{ type: "output_text", text: "visible" }] },
+    ],
+    usage: { input_tokens: 42 },
+  });
+  trace.write("live.connect", {
+    request: {
+      session: {
+        audio: { format: { rate: 24000 }, output: { voice: "echo" } },
+      },
+    },
+  });
+  await trace.flush();
+  const text = await readFile(join(dir, "2026-12-17.jsonl"), "utf8");
+  assert.doesNotMatch(
+    text,
+    /dummybytes|split-secret|sensitive-|unsafe|never-|private-header|fake-secret/,
+  );
+  const [req, res, live] = text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.match(req.body.instructions, /Keep this instruction/);
+  assert.equal(
+    JSON.parse(req.body.input[0].content).latest_user_speech,
+    "ordinary request",
+  );
+  assert.equal(JSON.parse(req.body.input[0].content).context, "[redacted]");
+  assert.match(JSON.parse(req.body.input[3].output).stdout, /normal output/);
+  assert.match(req.body.input[4].output, /\[clipped\]$/);
+  assert.equal(res.output[0].content[0].text, "visible");
+  assert.equal(res.usage.input_tokens, 42);
+  assert.equal(live.request.session.audio.output.voice, "echo");
+});

@@ -21,6 +21,7 @@ Switch between **Chat** and **JSON** in the header. The JSON view shows a separa
 | `npm run notifications`               | Server-sent events on 3001                                |
 | `npm run connector`                   | Share this Mac with the assistant until you stop it       |
 | `npm run realtime`                    | Talk to GPT-Live 1.1 from the terminal                    |
+| `npm run inspector`                   | Inspect voice traces without starting voice               |
 | `npm run typecheck` / `npm run build` | All workspaces                                            |
 | `npm test`                            | Integration tests with real MongoDB and a simulated model |
 
@@ -67,9 +68,23 @@ Bash inherits only home, path, username, language and temporary directory settin
 
 ### Daily voice traces
 
-The CLI appends to `realtime/traces/YYYY-MM-DD.jsonl` by default, rolling over at local midnight. Each line has a UTC time and run ID. Follow `session` and `delegation` through transcript snippets, `backend.input` (user text, recent context and previous result), model requests, usage, timings, tool arguments and bounded results, errors, final answers and Live updates. Skill calls record the name and load status. To follow today’s file from the repository root, run `tail -f "realtime/traces/$(date +%F).jsonl"` after startup.
+Restart `npm run realtime` to record the expanded request and response fields. The CLI appends to `realtime/traces/YYYY-MM-DD.jsonl` and rolls over at local midnight. Each line has a UTC timestamp and run ID. Voice continues if a trace write fails.
 
-The gitignored folder and files are owner-only. Traces exclude raw audio, request headers, hidden reasoning and skill bodies. Secret redaction is best effort. Transcripts, commands and printed text can still contain private data. Delete old files when no longer needed. A trace write failure warns once and leaves voice running.
+Open [Voice Inspector](http://127.0.0.1:4377/) during a conversation. `npm run realtime` starts it automatically and prints the URL. To inspect existing traces without an API key, microphone or speaker, run `npm run inspector` from the repository root. The first process to start the inspector owns the server until it exits. Later invocations reuse that server. If the owner exits, restarting either command restores the page’s connection. A busy port or inspector failure leaves voice running.
+
+- The page loads the latest run in the newest nonempty daily trace, waits if there is none, and checks for new bytes about once per second. It follows CLI restarts and daily rollover automatically. Each day is viewed separately.
+- Filter by **Backend** and select a request or step to pin it. Switch between **Readable** and **JSON**. **Pause** stops polling. **Go to latest** resumes selection tracking and switches days if needed. Times use the browser’s local time.
+- **Open file** can inspect a different trace manually. Refresh the page to return to automatic discovery. The [standalone HTML](realtime/inspector.html) still works offline. Select a local file in Chrome or Edge for browser-supported following, or drop a snapshot and use **Reopen** to refresh it.
+
+The read-only HTTP server binds only to `127.0.0.1`. It checks the Host and browser origin, rejects cross-origin data access and serves only the page, a health check and the newest trace. It accepts no client-supplied paths. Local programs and other users on the same computer can potentially read the trace while the server is running. Use it on a trusted machine.
+
+Each new `backend.request.body` records the Responses request at that step, including instructions, tool schemas and input items. Follow-ups can include loaded skill guides and Bash results. `backend.response` records visible output items, tool calls, text, timing, usage and status where available. Errors retain names, codes or statuses. Older records show the available user message and previous steps with gaps labeled. No missing requests are reconstructed.
+
+For GPT Live, inspect **Live session** for the start input, instructions and settings. The timeline includes grouped transcripts, delegations, client updates, mute changes and usage. Live receives streaming audio. A transcript cannot show the exact audio input, the model’s full internal context or what reached the speakers. Ordinary conversation can have no backend request.
+
+The gitignored directory and files are owner-only. The writer excludes raw audio, HTTP headers and hidden reasoning. Unsupported items are marked omitted. Likely credentials are masked on a best-effort basis. Each string is capped at 12,288 UTF-16 units including `[clipped]`. A context containing a possible split credential can be entirely redacted. Treat the files and copied JSON as private, even when output is muted. They can include speech, prompts, skill content, commands, results and printed answers. Delete old files when no longer needed.
+
+After editing the [inspector sources](realtime/inspector/) or shared redactor, regenerate the standalone file with `node --experimental-strip-types realtime/inspector/build.ts` after `npm ci`.
 
 ## Connect a Mac
 

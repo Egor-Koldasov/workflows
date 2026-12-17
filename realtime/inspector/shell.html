@@ -1,0 +1,118 @@
+<!doctype html>
+<!-- Generated from realtime/inspector/. Run node --experimental-strip-types realtime/inspector/build.ts to rebuild. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'"
+    />
+    <title>Voice Inspector · Workflows</title>
+    <style>
+      /* styles */
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#e7e7e7" />
+          <path
+            d="M6 15v3m5-9v14m5-18v22m5-16v10m5-8v5"
+            stroke="#101010"
+            stroke-width="2.4"
+            stroke-linecap="round"
+          /></svg
+        >Voice Inspector
+      </div>
+      <span id="filename"></span>
+      <div class="push"></div>
+      <span id="mode" role="status">Local only</span>
+      <button id="pause" hidden></button>
+      <button id="reload" hidden>Reload</button>
+      <button id="open" hidden>Open file</button>
+    </header>
+    <div id="notice" hidden role="alert"></div>
+    <main id="welcome">
+      <section class="landing">
+        <div id="signal" aria-hidden="true"></div>
+        <h1>Inspect a voice trace</h1>
+        <p>
+          Drop a daily JSONL file here or choose one from<br /><code
+            >realtime/traces/</code
+          >
+        </p>
+        <div class="actions">
+          <button id="choose" class="primary">Choose trace file</button>
+          <button id="snapshot">Open snapshot</button>
+        </div>
+        <p id="hint"></p>
+      </section>
+      <aside id="privacy">
+        Files stay in this tab. No uploads or saved history.
+      </aside>
+    </main>
+    <input type="file" accept=".jsonl,.ndjson,.json,.txt" id="file" hidden />
+    <main id="viewer" hidden>
+      <div id="summary">
+        <label
+          >Run
+          <select id="runs" aria-label="Choose a CLI run"></select
+        ></label>
+        <span id="model"></span><span id="mute"></span>
+        <span class="push"></span><span id="counts"></span>
+      </div>
+      <div id="workspace">
+        <section class="rail">
+          <div class="tools">
+            <div class="line">
+              <h2>Timeline</h2>
+              <span id="size"></span><span class="push"></span
+              ><button id="latest" aria-pressed="true">Latest</button>
+            </div>
+            <label class="search"
+              ><input
+                type="search"
+                id="search"
+                placeholder="Search this run"
+                aria-label="Search this run"
+            /></label>
+            <nav id="filters" aria-label="Filter timeline"></nav>
+          </div>
+          <div id="list" aria-label="Trace timeline"></div>
+        </section>
+        <section id="reader">
+          <div class="toolbar line">
+            <nav id="tabs" aria-label="Detail format">
+              <button id="readable" aria-pressed="true">Readable</button
+              ><button id="json" aria-pressed="false">JSON</button>
+            </nav>
+            <span class="push"></span>
+            <button aria-label="Copy JSON" id="copy">Copy JSON</button>
+            <button
+              id="prev"
+              aria-label="Previous entry"
+              title="Previous entry"
+            ></button>
+            <button
+              id="next"
+              aria-label="Next entry"
+              title="Next entry"
+            ></button>
+          </div>
+          <article id="detail"></article>
+        </section>
+      </div>
+      <footer>
+        <span id="stats"></span><span class="push"></span
+        ><span id="source">Local file · No network</span>
+      </footer>
+    </main>
+    <div id="drop" hidden>Drop one trace to open</div>
+    <script>
+      /* script */
+    </script>
+  </body>
+</html>

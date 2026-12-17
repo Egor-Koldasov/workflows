@@ -211,6 +211,30 @@ test(
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    const connect = rows.find((r) => r.event === "live.connect");
+    assert.deepEqual(
+      connect.request,
+      events.find((e) => e.type === "session.start"),
+    );
+    const started = rows.find((r) => r.event === "live.started");
+    assert.equal(started.connection, connect.connection);
+    assert.equal(
+      started.configuration.instructions,
+      connect.request.session.instructions,
+    );
+    assert.equal(started.configuration.audio.output.voice, "echo");
+    assert.ok(
+      rows.some(
+        (r) =>
+          r.event === "live.update" &&
+          r.type === "session.thinking.append" &&
+          r.delegation === "print",
+      ),
+    );
+    assert.ok(rows.some((r) => r.event === "live.close"));
+    const returned = rows.find((r) => r.event === "backend.response");
+    assert.deepEqual(returned.output[0], { type: "reasoning", omitted: true });
+    assert.equal(returned.output[1].name, "echo_text");
     const input = rows.find(
       (r) => r.event === "backend.input" && r.delegation === "print",
     );

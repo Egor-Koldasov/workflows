@@ -3,6 +3,7 @@ import speaker, { type WriteFn } from "@audio/speaker";
 import OpenAI from "openai";
 import { audio, createAudio } from "./audio.ts";
 import { closeBash } from "./bash.ts";
+import { startInspector } from "./inspector.ts";
 import { model, startLive } from "./live.ts";
 import { createTrace } from "./trace.ts";
 import { voices } from "./voices.ts";
@@ -22,6 +23,7 @@ const stream = await createAudio();
 let input: ReadFn | undefined;
 let output: WriteFn | undefined;
 let stopped = false;
+const inspector = startInspector(true);
 
 const live = startLive(new OpenAI(), voice || "marin", {
   trace: createTrace().write,
@@ -50,6 +52,10 @@ function stop(error?: string) {
     console.error(error);
     process.exitCode = 1;
   }
+  void inspector.then((server) => {
+    server?.close();
+    server?.closeAllConnections();
+  });
   live.close();
   closeBash();
   input?.close();
