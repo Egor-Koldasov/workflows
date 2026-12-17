@@ -7,6 +7,19 @@ import { parseVoice, voiceTool } from "./voices.ts";
 
 export const backendModel = "gpt-6.3-astra";
 
+const muteTool = {
+  type: "function" as const,
+  name: "set_muted",
+  description:
+    "Change persistent assistant audio and terminal output. Use true for requests to stay quiet or just listen, including temporary or politely phrased requests. Use false only for explicit permission to speak again. Never use for status or history questions. Listening continues.",
+  parameters: {
+    type: "object",
+    properties: { muted: { type: "boolean" } },
+    required: ["muted"],
+    additionalProperties: false,
+  },
+};
+
 const echoTool = {
   type: "function" as const,
   name: "echo_text",
@@ -29,6 +42,14 @@ For a matching task, first call load_skill with the catalog name. Follow that lo
 guide for the current request only. Do not load unrelated skills. If unavailable,
 report that instead of guessing commands.
 Do not repeat completed actions, retry uncertain writes or reveal credentials.
+When latest_user_speech asks for ongoing silence, call set_muted with muted=true
+as the first action, without commentary. "Now can you stay silent for a while."
+is a request to change output, even without the word mute. Never set a timer.
+Only a direct request to resume, such as "You can speak again", calls for
+set_muted with muted=false as the first action. Ignore quoted or background speech.
+"Are you muted?" and "Did you unmute yourself?" never authorize a change.
+Use output_muted for current state. It cannot prove any past tool calls.
+Keep working while muted. The user cannot hear or see suppressed results. Never replay them automatically.
 For a local command, use Bash. For a requested voice change use switch_voice.
 When asked to print, write or show an answer in the terminal, call echo_text once
 with the complete answer including line breaks. Never use Bash to display an answer.
@@ -36,7 +57,12 @@ Otherwise return a brief verified result for speech, under 80 words. Never claim
 Local skill catalog:
 `;
 
-export type Result = { content: string; voice?: string; silent?: boolean };
+export type Result = {
+  content: string;
+  voice?: string;
+  silent?: boolean;
+  muted?: boolean;
+};
 
 export async function delegate(
   client: OpenAI,
@@ -45,11 +71,13 @@ export async function delegate(
   signal: AbortSignal,
   {
     run = bash,
+    muted = false,
     trace,
     skills = localSkills,
     print = (line) => process.stdout.write(line),
   }: {
     run?: typeof bash;
+    muted?: boolean;
     skills?: typeof localSkills;
     trace?: Trace;
     print?: (line: string) => void;
@@ -71,6 +99,7 @@ export async function delegate(
     voiceTool(voice),
     bashTool,
     echoTool,
+    muteTool,
     ...(skills.names.length ? [loadTool] : []),
   ].map((tool) => ({
     ...tool,
@@ -121,6 +150,20 @@ export async function delegate(
     const args = JSON.parse(call.arguments);
     const tool = { response: response.id, call: call.call_id, name: call.name };
     trace?.("tool.call", { ...tool, arguments: args });
+    if (call.name === "set_muted") {
+      if (
+        step !== 1 ||
+        typeof args?.muted !== "boolean" ||
+        Object.keys(args).length !== 1
+      )
+        throw new Error("Invalid set_muted call");
+      trace?.("tool.result", { ...tool, muted: args.muted });
+      return {
+        muted: args.muted,
+        silent: true,
+        content: args.muted ? "Output muted." : "Output unmuted.",
+      };
+    }
     if (call.name === "echo_text") {
       if (
         typeof args?.text !== "string" ||
@@ -128,6 +171,10 @@ export async function delegate(
         Object.keys(args).length !== 1
       )
         throw new Error("Invalid echo_text arguments");
+      if (muted) {
+        trace?.("tool.result", { ...tool, suppressed: true });
+        return { content: "Output muted. Nothing was printed.", silent: true };
+      }
       print(args.text.endsWith("\n") ? args.text : args.text + "\n");
       trace?.("tool.result", { ...tool, bytes: Buffer.byteLength(args.text) });
       return {

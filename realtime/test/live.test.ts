@@ -77,6 +77,7 @@ test(
       type: string;
       session?: { model: string; audio: { output: { voice: string } } };
     }[] = [];
+    const pending: string[] = [];
     const printed: string[] = [];
     const audio: string[] = [];
     const voices: string[] = [];
@@ -89,6 +90,13 @@ test(
     server.on("connection", (ws) =>
       ws.on("message", (raw) => {
         const e = JSON.parse(raw.toString());
+        if (
+          e.type === "session.thinking.append" &&
+          e.content.startsWith("Backend request pending.")
+        ) {
+          pending.push(e.delegation_id);
+          return;
+        }
         events.push(e);
         if (e.type === "session.start")
           ws.send(
@@ -188,6 +196,7 @@ test(
     assert.deepEqual(voices, ["echo", "cedar"]);
     assert.deepEqual(audio, ["playing"]);
     assert.equal(jobs, 4);
+    assert.deepEqual(pending, ["one", "print", "failure", "two"]);
     assert.equal(clears, 1);
     live.close();
     await until(() => server.clients.size === 0);

@@ -25,8 +25,14 @@ let stopped = false;
 
 const live = startLive(new OpenAI(), voice || "marin", {
   trace: createTrace().write,
-  ready(name) {
-    if (input) return console.error(`Now speaking with ${name}.`);
+  onMute(muted) {
+    console.error(muted ? "[Output muted]" : "[Output unmuted]");
+  },
+  ready(name, muted) {
+    if (input) {
+      if (!muted) console.error(`Now speaking with ${name}.`);
+      return;
+    }
     console.error(
       `${model} listening with the ${name} voice. Bash runs immediately as your local account. Ctrl+C to stop.`,
     );
