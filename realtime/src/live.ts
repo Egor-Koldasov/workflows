@@ -319,6 +319,19 @@ export function startLive(
           format: { type: "audio/pcm", rate: 24000 },
           output: { voice },
         },
+        ...(!introduce &&
+          !muted && {
+            input: [
+              {
+                role: "developer",
+                content: [
+                  {
+                    text: `Start conversation with a short greeting.`,
+                  },
+                ],
+              },
+            ],
+          }),
         ...(introduce &&
           !muted && {
             input: [
