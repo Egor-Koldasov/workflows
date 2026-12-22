@@ -66,70 +66,6 @@ function failure(r: Reply) {
   };
 }
 
-// The display name can differ from the product name, and a native name
-// search can match only helper windows. Resolve running owners first.
-async function discoverWindows(
-  run: (name: string, args: Fields) => Promise<Reply>,
-  filter: string,
-) {
-  const catalog = await run("list_apps", {});
-  if (catalog.isError) return failure(catalog);
-  const apps = catalog.structuredContent?.apps;
-  if (!Array.isArray(apps)) return { error: "Cua app metadata unavailable." };
-  const running = apps.filter(
-    (a) => a.running && Number.isInteger(a.pid) && typeof a.name === "string",
-  );
-  const app = filter.trim();
-  const key = app.toLowerCase();
-  const bundle = (a: { bundle_id?: string }) => a.bundle_id?.toLowerCase();
-  const exact = running.filter((a) => bundle(a) === key);
-  const owners = exact.length
-    ? exact
-    : running.filter(
-        (a) =>
-          a.name.toLowerCase() === key || bundle(a)?.split(".").at(-1) === key,
-      );
-  const matches = new Map<number, string>();
-  // Use bundle IDs for renamed apps. Keep Cua's normal window/modal layer
-  // filtering (a raw PID search would also return overlays).
-  const queries = new Set(owners.map((a) => a.bundle_id || a.name));
-  if (!queries.size) queries.add(app);
-  for (const query of queries) {
-    const r = await run("list_windows", query ? { app: query } : {});
-    if (r.isError) return failure(r);
-    const windows = r.structuredContent?.windows;
-    if (!Array.isArray(windows))
-      return { error: "Cua window metadata unavailable." };
-    for (const w of windows) {
-      if (w.kind === "window_sharing_indicator") continue;
-      const owner = running.find((a) => a.pid === w.pid);
-      if (owners.length && !owners.includes(owner)) continue;
-      if (key && !owners.length && !w.app_name?.toLowerCase().includes(key))
-        continue;
-      matches.set(
-        w.window_id,
-        JSON.stringify({
-          app_name: w.app_name,
-          bundle_id: owner?.bundle_id,
-          pid: w.pid,
-          window_id: w.window_id,
-          is_on_screen: w.is_on_screen,
-          on_current_space: w.on_current_space,
-          minimized: w.minimized,
-          width: w.bounds?.width,
-          height: w.bounds?.height,
-          title: w.title,
-        }),
-      );
-    }
-  }
-  return {
-    observation: matches.size
-      ? clip([...matches.values()].join("\n"))
-      : "No verified matching windows. Ask for the exact app or window. Do not infer content from other apps.",
-  };
-}
-
 // An observation authorizes one action on that exact surface. Never infer a
 // target from the frontmost window, cursor, selected tab or a previous socket.
 export function controls(call: Call, allowProfile = false) {
@@ -151,8 +87,38 @@ export function controls(call: Call, allowProfile = false) {
     };
     if (signal.aborted) return { error: "Disconnected." };
     switch (action.type) {
-      case "list_windows":
-        return discoverWindows(run, action.app);
+      case "list_apps": {
+        const r = await run("list_apps", {});
+        if (r.isError) return failure(r);
+        const apps = r.structuredContent?.apps;
+        if (!Array.isArray(apps))
+          return { error: "Cua app metadata unavailable." };
+        // Compact rows keep paths and usage history out of the model context.
+        const rows = apps.map(({ name, bundle_id, pid, running }) =>
+          JSON.stringify([name, bundle_id, pid, running]),
+        );
+        return {
+          observation: clip(
+            ["[name, bundle_id, pid, running]", ...rows].join("\n"),
+          ),
+        };
+      }
+      case "list_windows": {
+        const r = await run(
+          "list_windows",
+          action.app ? { app: action.app } : {},
+        );
+        if (r.isError) return failure(r);
+        const windows = r.structuredContent?.windows;
+        return {
+          observation: clip(
+            Array.isArray(windows)
+              ? windows.map((w) => JSON.stringify(w)).join("\n") ||
+                  "No matching windows"
+              : describe(r),
+          ),
+        };
+      }
       case "prepare_browser":
         if (!allowProfile)
           return {

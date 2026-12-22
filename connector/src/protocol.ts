@@ -35,6 +35,7 @@ const wheel = {
   amount: z.int().min(1).max(50).describe("Wheel notches"),
 };
 export const action = z.union([
+  z.strictObject({ type: z.literal("list_apps") }),
   z.strictObject({
     type: z.literal("list_windows"),
     app: z

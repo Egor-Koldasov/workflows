@@ -11,103 +11,106 @@ import { deviceTools } from "../src/deviceTools.ts";
 const native = { pid: 123, window_id: 456 };
 const inspect = { type: "inspect_window", ...native, query: "" } as const;
 const jpeg = "/9j/AA==";
-test("window discovery uses running bundle owners even when a native name search finds only helpers", async () => {
-  const apps = [
-    { pid: 123, name: "Studio", bundle_id: "org.demo.editor", running: true },
+test("list_windows forwards exactly one original filter and preserves all Cua rows in order", async () => {
+  const windows = [
     {
-      pid: 42,
-      name: "Studio",
-      bundle_id: "org.demo.editor.cli",
-      running: true,
+      ...native,
+      app_name: "Fixture",
+      is_on_screen: false,
+      bounds: { width: 100, height: 200 },
     },
-    { pid: 64, name: "Editor", bundle_id: "org.old.editor", running: false },
+    {
+      pid: 72,
+      window_id: 9,
+      app_name: "Other",
+      kind: "window_sharing_indicator",
+    },
   ];
-  const primary = {
-    ...native,
-    app_name: "Studio",
-    title: "Fixture",
-    is_on_screen: false,
-    on_current_space: false,
-  };
-  const helper = {
-    pid: 19,
-    window_id: 86,
-    app_name: "Studio Helper",
-    title: "Other",
-  };
-  const filters: unknown[] = [];
-  let closed = false;
-  const run = controls(async (name, args) => {
-    if (name === "list_apps")
-      return { structuredContent: { apps }, content: [] };
-    assert.equal(name, "list_windows");
-    filters.push(args.app);
-    const windows =
-      args.app === "org.demo.editor" && !closed
-        ? [
-            primary,
-            helper,
-            { ...primary, kind: "window_sharing_indicator", window_id: 555 },
-          ]
-        : [helper];
-    return { structuredContent: { windows }, content: [] };
-  });
-  async function search(app: string) {
-    const result = await run(
-      { type: "list_windows", app },
+  for (const app of [" MiXeD Name ", "  ", "org.example.App", ""]) {
+    const calls: unknown[] = [];
+    const execute = controls(async (name, args) => {
+      calls.push({ name, args });
+      return { content: [], structuredContent: { windows } };
+    });
+    const r = await execute(
+      action.parse({ type: "list_windows", app }),
       new AbortController().signal,
     );
-    assert.ok("observation" in result);
-    return result.observation;
+    assert.deepEqual(calls, [
+      {
+        name: "list_windows",
+        args: { session: "Workflows", ...(app === "" ? {} : { app }) },
+      },
+    ]);
+    assert.ok("observation" in r);
+    assert.deepEqual(
+      r.observation.split("\n").map((line) => JSON.parse(line)),
+      windows,
+    );
   }
-  for (const key of [" Editor ", "ORG.DEMO.EDITOR", "studio"]) {
-    assert.deepEqual(JSON.parse(await search(key)), {
-      ...primary,
-      bundle_id: "org.demo.editor",
-    });
-  }
-  closed = true;
-  assert.match(await search("editor"), /No verified matching windows/);
-  assert.deepEqual(filters, [
-    "org.demo.editor",
-    "org.demo.editor",
-    "org.demo.editor",
-    "org.demo.editor.cli",
-    "org.demo.editor",
-  ]);
 });
 
-test("ambiguous app names retain all matching candidates and exact IDs narrow the result", async () => {
-  const apps = ["org.one.notes", "org.two.notes"].map((bundle_id, i) => ({
-    pid: i + 1,
-    name: "Notes",
-    bundle_id,
-    running: true,
-  }));
-  const run = controls(async (name, args) => {
-    if (name === "list_apps")
-      return { structuredContent: { apps }, content: [] };
-    assert.ok(args.app);
-    const windows = apps
-      .filter((a) => a.bundle_id === args.app)
-      .map((a) => ({
-        pid: a.pid,
-        window_id: 100 + a.pid,
-        app_name: a.name,
-      }));
-    return { structuredContent: { windows }, content: [] };
+test("list_apps is explicit, makes one call and bounds app metadata", async () => {
+  const calls: unknown[] = [];
+  const apps = [
+    {
+      name: "Fixture",
+      bundle_id: "org.example.app",
+      running: true,
+      pid: 34,
+      launch_path: "private-path",
+      last_used: "private-history",
+    },
+    ...Array(1000).fill({
+      name: "Other",
+      bundle_id: "org.example.other",
+      running: false,
+    }),
+  ];
+  const execute = controls(async (name, args) => {
+    calls.push({ name, args });
+    return { content: [], structuredContent: { apps } };
   });
-  for (const [app, count] of [
-    ["Notes", 2],
-    ["org.two.notes", 1],
-  ] as const) {
-    const r = await run(
-      { type: "list_windows", app },
+  const r = await execute(
+    action.parse({ type: "list_apps" }),
+    new AbortController().signal,
+  );
+  assert.deepEqual(calls, [
+    { name: "list_apps", args: { session: "Workflows" } },
+  ]);
+  assert.ok("observation" in r && r.observation.length <= 16000);
+  assert.deepEqual(JSON.parse(r.observation.split("\n")[1]), [
+    "Fixture",
+    "org.example.app",
+    34,
+    true,
+  ]);
+  assert.doesNotMatch(r.observation, /private-/);
+  assert.match(r.observation, /Truncated/);
+});
+
+test("empty or refused window results trigger no retries or app lookups", async () => {
+  for (const isError of [false, true]) {
+    const calls: string[] = [];
+    const execute = controls(async (name) => {
+      calls.push(name);
+      return {
+        isError,
+        content: [{ type: "text", text: "Refused" }],
+        structuredContent: { windows: [] },
+      };
+    });
+    const r = await execute(
+      { type: "list_windows", app: "Fixture" },
       new AbortController().signal,
     );
-    assert.ok("observation" in r);
-    assert.equal(r.observation.split("\n").length, count);
-    assert.match(r.observation, /org.two.notes/);
+    assert.deepEqual(calls, ["list_windows"]);
+    assert.deepEqual(
+      r,
+      isError
+        ? { error: "Cua Refused" }
+        : { observation: "No matching windows" },
+    );
   }
 });
 
@@ -307,6 +310,7 @@ test("live model requests get fresh strict schemas once, including legacy and pr
             computer.description!,
             /Before reporting content, use inspect_window/,
           );
+          assert.match(JSON.stringify(computer.parameters), /list_apps/);
           assert.match(JSON.stringify(computer.parameters), /inspect_tab/);
           assert.match(JSON.stringify(computer.parameters), /inspect_window/);
         }
