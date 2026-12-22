@@ -95,6 +95,7 @@ export async function openCua() {
     const tools = await client.listTools({}, { timeout: 10000 });
     for (const name of [
       "get_window_state",
+      "list_apps",
       "list_windows",
       "get_browser_state",
       "move_cursor",

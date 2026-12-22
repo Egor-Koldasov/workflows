@@ -11,6 +11,106 @@ import { deviceTools } from "../src/deviceTools.ts";
 const native = { pid: 123, window_id: 456 };
 const inspect = { type: "inspect_window", ...native, query: "" } as const;
 const jpeg = "/9j/AA==";
+test("window discovery uses running bundle owners even when a native name search finds only helpers", async () => {
+  const apps = [
+    { pid: 123, name: "Studio", bundle_id: "org.demo.editor", running: true },
+    {
+      pid: 42,
+      name: "Studio",
+      bundle_id: "org.demo.editor.cli",
+      running: true,
+    },
+    { pid: 64, name: "Editor", bundle_id: "org.old.editor", running: false },
+  ];
+  const primary = {
+    ...native,
+    app_name: "Studio",
+    title: "Fixture",
+    is_on_screen: false,
+    on_current_space: false,
+  };
+  const helper = {
+    pid: 19,
+    window_id: 86,
+    app_name: "Studio Helper",
+    title: "Other",
+  };
+  const filters: unknown[] = [];
+  let closed = false;
+  const run = controls(async (name, args) => {
+    if (name === "list_apps")
+      return { structuredContent: { apps }, content: [] };
+    assert.equal(name, "list_windows");
+    filters.push(args.app);
+    const windows =
+      args.app === "org.demo.editor" && !closed
+        ? [
+            primary,
+            helper,
+            { ...primary, kind: "window_sharing_indicator", window_id: 555 },
+          ]
+        : [helper];
+    return { structuredContent: { windows }, content: [] };
+  });
+  async function search(app: string) {
+    const result = await run(
+      { type: "list_windows", app },
+      new AbortController().signal,
+    );
+    assert.ok("observation" in result);
+    return result.observation;
+  }
+  for (const key of [" Editor ", "ORG.DEMO.EDITOR", "studio"]) {
+    assert.deepEqual(JSON.parse(await search(key)), {
+      ...primary,
+      bundle_id: "org.demo.editor",
+    });
+  }
+  closed = true;
+  assert.match(await search("editor"), /No verified matching windows/);
+  assert.deepEqual(filters, [
+    "org.demo.editor",
+    "org.demo.editor",
+    "org.demo.editor",
+    "org.demo.editor.cli",
+    "org.demo.editor",
+  ]);
+});
+
+test("ambiguous app names retain all matching candidates and exact IDs narrow the result", async () => {
+  const apps = ["org.one.notes", "org.two.notes"].map((bundle_id, i) => ({
+    pid: i + 1,
+    name: "Notes",
+    bundle_id,
+    running: true,
+  }));
+  const run = controls(async (name, args) => {
+    if (name === "list_apps")
+      return { structuredContent: { apps }, content: [] };
+    assert.ok(args.app);
+    const windows = apps
+      .filter((a) => a.bundle_id === args.app)
+      .map((a) => ({
+        pid: a.pid,
+        window_id: 100 + a.pid,
+        app_name: a.name,
+      }));
+    return { structuredContent: { windows }, content: [] };
+  });
+  for (const [app, count] of [
+    ["Notes", 2],
+    ["org.two.notes", 1],
+  ] as const) {
+    const r = await run(
+      { type: "list_windows", app },
+      new AbortController().signal,
+    );
+    assert.ok("observation" in r);
+    assert.equal(r.observation.split("\n").length, count);
+    assert.match(r.observation, /org.two.notes/);
+  }
+});
+
 function fixture() {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const control = controls(async (name, args) => {
@@ -203,6 +303,10 @@ test("live model requests get fresh strict schemas once, including legacy and pr
         if (enabled) {
           const computer = definitions.find((t) => t.name === "computer_use")!;
           assert.equal(computer.strict, true);
+          assert.match(
+            computer.description!,
+            /Before reporting content, use inspect_window/,
+          );
           assert.match(JSON.stringify(computer.parameters), /inspect_tab/);
           assert.match(JSON.stringify(computer.parameters), /inspect_window/);
         }
