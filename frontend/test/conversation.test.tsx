@@ -16,9 +16,8 @@ function render(text: string, technical = false) {
           items: [
             {
               id: "test",
-              isGenerated: true,
-              providerApiName: "fixture",
-              providerApiData: message,
+              kind: "assistant",
+              messages: [message],
             },
           ],
           queue: [],

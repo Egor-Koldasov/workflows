@@ -27,7 +27,7 @@ Verify entitlement for each experiment with the app’s actual authentication me
 
 ## Where the time goes today
 
-The [Mac driver](src/mac.ts) launches `screencapture` and `sips` and reads a temporary JPEG for each screenshot. The [server tool](../server/src/deviceTools.ts) tells the model to request the next screenshot separately. Each request passes through the [main loop](../core/src/design/agent.ts), MongoDB and the [provider](../core/src/providers/OpenaiAdapter.ts), which submits the full stored history and waits for the completed response.
+The [Mac driver](src/mac.ts) launches `screencapture` and `sips` and reads a temporary JPEG for each screenshot. The [server tool](../server/src/deviceTools.ts) tells the model to request the next screenshot separately. Each request passes through the [main loop](../manual/src/design/agent.ts), MongoDB and the [provider](../manual/src/providers/OpenaiAdapter.ts), which submits the full stored history and waits for the completed response.
 
 | Observed turn | Computer calls | Screenshot calls | Screenshot immediately after an input action |
 | --- | ---: | ---: | ---: |
@@ -77,7 +77,7 @@ Main thread → list_devices ─┤
 
 - Preserve [the current tool](../server/src/deviceTools.ts), its prompt, schema, image handling, [wire format](src/protocol.ts) and [Mac driver](src/mac.ts). No automatic screenshot after a classic click. No `mode` switch in its arguments. Keep the current tests as regression checks.
 - Put the new TypeScript tool and decision loop in `server/src/computerTask/` and its protocol, frame source and executor in `connector/src/computerTask/`. Give it a separate tool definition, session lifecycle and tests. Do not implement it by repeatedly invoking the existing tool. Share only infrastructure such as device identity, authentication, transport and exclusive access to a screen.
-- Use the existing server registration point for additional tools. Advertise `computer_task` through `list_devices` only on opted-in devices with the required permissions. Dispatch its messages separately at the WebSocket boundary. Keep old clients working without new fields. Keep provider credentials on the server. No changes to `core/` are planned.
+- Use the existing server registration point for additional tools. Advertise `computer_task` through `list_devices` only on opted-in devices with the required permissions. Dispatch its messages separately at the WebSocket boundary. Keep old clients working without new fields. Keep provider credentials on the server. No changes to `manual/` are planned.
 - Return a small result with a status such as `completed`, `blocked`, `stopped`, `failed` or `outcome_unknown`. Expose a bounded trace of actions, timings, frame IDs, dimensions and image attachment status under the task in the JSON view. Keep raw frames out of persistent history. One outer call can still involve many model requests.
 
 ## If both tools are offered
@@ -92,7 +92,7 @@ Prefer the user's explicit choice. Otherwise use the requested level of control 
 
 Enforce the choice in the server as well as in the prompt.
 
-1. **Before dispatch**, check the entire model response. If it mixes both tools for one device, reject the conflicting calls before either touches the Mac. Return a choice error for each call ID. The [loop](../core/src/design/agent.ts) executes calls concurrently, so accepting whichever arrives first would make the choice unpredictable.
+1. **Before dispatch**, check the entire model response. If it mixes both tools for one device, reject the conflicting calls before either touches the Mac. Return a choice error for each call ID. The [loop](../manual/src/design/agent.ts) executes calls concurrently, so accepting whichever arrives first would make the choice unpredictable.
 2. **During execution**, pin the tool per device for the user turn and allow one owner of the screen. Retain ownership throughout a task, including between frames. The current [pending request check](../server/src/devices.ts) covers only a single round trip. Independent Macs can run independently.
 3. **On failure or takeover**, stop and report what was confirmed. Never switch tools automatically, even after a timeout. Require a new user instruction for a handoff. Release device ownership on termination and invalidate old session IDs and late responses.
 4. **Across restarts**, filter unavailable tool definitions on the outgoing request copy and enforce availability at dispatch. Definitions persist in thread history, so disabling registration alone can leave the model seeing an old tool. Preserve stored JSON and the original description of `computer_use`.

@@ -1,14 +1,14 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "NodeNext",
     "rewriteRelativeImportExtensions": true,
-    "lib": ["ES2022", "DOM"],
     "types": ["node"],
-    "rootDir": "src",
-    "outDir": "dist",
     "strict": true,
-    "noEmitOnError": true
+    "rootDir": "..",
+    "outDir": "dist",
+    "noEmitOnError": true,
+    "skipLibCheck": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src", "test"]
 }

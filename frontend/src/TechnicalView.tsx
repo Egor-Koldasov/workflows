@@ -4,26 +4,6 @@ import { CopyText } from "./CopyText.tsx";
 
 type Raw = NonNullable<Thread["raw"]>;
 
-function itemLabel(data: unknown) {
-  if (!data || typeof data !== "object") return "Provider item";
-  const type = "type" in data ? data.type : undefined;
-  if (type === "message" && "role" in data && typeof data.role === "string") {
-    return data.role;
-  }
-  switch (type) {
-    case "additional_tools":
-      return "Tool definitions";
-    case "function_call":
-      return "Tool call";
-    case "function_call_output":
-      return "Tool result";
-    default:
-      return typeof type === "string"
-        ? type.replaceAll("_", " ")
-        : "Provider item";
-  }
-}
-
 // Tokenize only the pretty-printed JSON. React renders every value as text.
 function highlight(json: string) {
   // A multi-megabyte base64 string can exhaust the regexp engine's stack.
@@ -55,10 +35,7 @@ const JsonItem = memo(function JsonItem({
   index: number;
 }) {
   const json = JSON.stringify(item, null, 2);
-  const label =
-    "providerApiData" in item
-      ? itemLabel(item.providerApiData)
-      : "Queued message";
+  const label = "kind" in item ? item.kind : "Queued message";
   return (
     <article className="json-item" aria-label={`${label} · ${index}`}>
       <div className="item-heading">

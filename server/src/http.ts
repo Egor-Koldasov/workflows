@@ -1,75 +1,200 @@
 import Fastify, { type FastifyRequest } from "fastify";
-import { selectedUser } from "./user.ts";
 import { z } from "zod";
-import type { Assistant } from "./assistant.ts";
+import type { Db } from "mongodb";
+import { Engine } from "../../core/src/engine.ts";
+import { Journal } from "../../core/src/journal.ts";
+import type { Generate } from "../../core/src/model.ts";
+import { begin, event } from "../../core/src/telemetry.ts";
+import { Connections } from "./connections.ts";
+import { view } from "./view.ts";
+import { selectedUser } from "./user.ts";
 
-const message = z.strictObject({
+const body = z.strictObject({
   id: z.uuid(),
   text: z.string().trim().min(1).max(16000),
 });
-const webRtcSessionBody = z.strictObject({
-  sdp: z.string().min(1),
-});
-
-export function createApi(assistant: Assistant) {
-  function chat(request: FastifyRequest) {
-    const user = selectedUser(
-      new URL(request.url, "http://localhost").searchParams,
-    );
-    if (user === undefined)
+const local = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/;
+type Config = {
+  db: Db;
+  root: string;
+  owner: string;
+  generate: Generate;
+  ready: () => boolean;
+  connectorToken: string;
+  budget?: number;
+};
+export async function createApi(config: Config) {
+  const app = Fastify({ bodyLimit: 128 * 1024 });
+  const peers = new Connections(config.connectorToken);
+  peers.attach(app);
+  const store = new Journal(config.db);
+  await store.init();
+  const defaultOwner = "personal:" + config.owner;
+  function owner(req: FastifyRequest) {
+    const id = selectedUser(new URL(req.url, "http://localhost").searchParams);
+    if (id === undefined)
       throw Object.assign(Error("Invalid user"), { statusCode: 400 });
-    return assistant.forUser(user);
+    return id === null ? defaultOwner : "test:" + id;
   }
-  const api = Fastify({ bodyLimit: 128 * 1024 });
-  assistant.devices?.attach(api);
-  api.get("/api/devices", (_request, reply) => {
-    reply.header("Cache-Control", "no-store");
-    return {
-      enabled: !!assistant.devices,
-      devices: assistant.devices?.list() ?? [],
-      targetId: assistant.devices?.target()?.id,
-    };
+  const listeners = new Map<string, Set<() => void>>();
+  const timers = new Map<string, NodeJS.Timeout>();
+  const engine = new Engine({
+    ...config,
+    store,
+    devices: (id) => (id === defaultOwner ? peers.list() : []),
+    notify: (id) => {
+      if (!listeners.has(id) || timers.has(id)) return;
+      timers.set(
+        id,
+        setTimeout(() => {
+          timers.delete(id);
+          listeners.get(id)?.forEach((update) => update());
+        }, 90),
+      );
+    },
   });
-  api.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
-    const code = error.statusCode ?? 500;
-    reply.code(code).send({
-      error: code >= 500 ? "Assistant unavailable" : "Invalid request",
+  app.addHook("onRequest", (req, reply, done) => {
+    const started = Date.now();
+    const op = begin("homelab.http.server.request", {
+      "http.request.method": req.method,
+      "http.route": req.routeOptions.url ?? "unknown",
+    });
+    op.run(() => {
+      reply.header("Cache-Control", "no-store");
+      const origin = req.headers.origin;
+      const isLocal =
+        local.test(req.headers.host ?? "") &&
+        (!origin || origin === "http://" + req.headers.host);
+      const input = {
+        requestId: req.id,
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        route: req.routeOptions.url,
+      };
+      reply.raw.once("close", () =>
+        op.run(() => {
+          const failed = !reply.raw.writableFinished;
+          event(
+            "homelab.http.server.request",
+            "API request completed",
+            {
+              ...input,
+              body: req.body,
+              status: reply.statusCode,
+              responseHeaders: reply.getHeaders(),
+              disconnected: failed,
+              elapsedMs: Date.now() - started,
+            },
+            { "http.response.status_code": reply.statusCode },
+          );
+          op.end(failed || reply.statusCode >= 400);
+        }),
+      );
+      if (!isLocal || req.headers["sec-fetch-site"] === "cross-site") {
+        void reply.code(403).send({ error: "Local origin required" });
+        return;
+      }
+      if (
+        req.method === "POST" &&
+        !/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")
+      ) {
+        void reply.code(415).send({ error: "Expected JSON" });
+        return;
+      }
+      done();
     });
   });
-
-  api.get<{ Querystring: { view?: string } }>(
-    "/api/assistant",
-    (request, reply) => {
-      reply.header("Cache-Control", "no-store");
-      return chat(request).read(request.query.view === "technical");
-    },
+  app.addHook("onSend", async (req, reply, payload) => {
+    event("workflows.http.response", "API response body", {
+      requestId: req.id,
+      route: req.routeOptions.url,
+      body: payload,
+      status: reply.statusCode,
+    });
+    return payload;
+  });
+  app.setErrorHandler((error: Error & { statusCode?: number }, req, reply) => {
+    event("workflows.http.error", "Request failed", {
+      url: req.url,
+      error: error.message,
+    });
+    const status =
+      error instanceof z.ZodError ? 400 : (error.statusCode ?? 500);
+    void reply
+      .code(status)
+      .send({
+        error: status < 500 ? "Invalid request" : "Workflows unavailable",
+      });
+  });
+  app.get("/api/devices", async (req) => {
+    const id = owner(req);
+    return {
+      enabled: !!config.connectorToken && id === defaultOwner,
+      devices: engine.options
+        .devices(id)
+        .map((d) => ({
+          id: d.id,
+          name: d.name,
+          platform: "macOS",
+          tools: d.tools.map((t) => t.name),
+        })),
+    };
+  });
+  app.get("/api/assistant", (req) =>
+    view(
+      engine,
+      owner(req),
+      new URL(req.url, "http://localhost").searchParams.get("view") ===
+        "technical",
+    ),
   );
-
-  api.post("/api/assistant/messages", async (request, reply) => {
-    const body = message.safeParse(request.body);
-    if (!body.success) {
-      return reply
-        .code(400)
-        .send({ error: "Expected a message UUID and 1–16,000 characters" });
-    }
-    await chat(request).send(body.data);
-    return reply.code(202).send({ id: body.data.id });
+  app.post("/api/assistant/messages", async (req, reply) => {
+    await engine.send(owner(req), body.parse(req.body));
+    return reply.code(202).send({ accepted: true });
   });
-
-  api.post("/api/assistant/stop", async (request, reply) => {
-    const body = z.strictObject({ activeId: z.uuid() }).safeParse(request.body);
-    if (!body.success)
-      return reply.code(400).send({ error: "Expected the active turn ID" });
-    return { stopped: chat(request).cancel(body.data.activeId) };
+  app.post("/api/assistant/stop", async (req) => ({
+    stopped: engine.stop(
+      owner(req),
+      z.strictObject({ activeId: z.uuid() }).parse(req.body).activeId,
+    ),
+  }));
+  app.get("/api/events", (req, reply) => {
+    const id = owner(req);
+    const group = listeners.get(id) ?? new Set();
+    listeners.set(id, group);
+    reply.hijack();
+    const out = reply.raw;
+    out.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+    });
+    const update = () => {
+      if (out.destroyed) return;
+      out.write("data: update\n\n");
+      event("workflows.events.update", "Refresh signaled", {
+        id,
+        requestId: req.id,
+      });
+    };
+    group.add(update);
+    update();
+    const pulse = setInterval(() => out.write(": alive\n\n"), 15000);
+    event("workflows.events.open", "Live updates subscribed", { id });
+    out.on("close", () => {
+      clearInterval(pulse);
+      group.delete(update);
+      if (!group.size) listeners.delete(id);
+      event("workflows.events.close", "Subscription closed", { id });
+    });
+    const close = () => out.end();
+    app.server.once("workflows-close", close);
+    out.once("close", () => app.server.off("workflows-close", close));
   });
-
-  api.post("/api/webrtc-session", async (request, reply) => {
-    const body = webRtcSessionBody.safeParse(request.body);
-    if (!body.success) {
-      return reply.code(400).send({ error: body.error.message });
-    }
+  app.addHook("preClose", async () => {
+    app.server.emit("workflows-close");
+    await engine.close();
+    for (const timer of timers.values()) clearTimeout(timer);
   });
-
-  api.addHook("onClose", () => assistant.stop());
-  return api;
+  return { app, engine, peers };
 }

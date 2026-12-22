@@ -15,7 +15,6 @@ import { Conversation, ToolCall } from "./Conversation.tsx";
 import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
-import { TmpLiveView } from "./TmpLiveView.tsx";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1 } },
@@ -74,9 +73,6 @@ function App() {
   }
   return (
     <div className="app">
-      <div style={{ position: "fixed" }}>
-        <TmpLiveView />
-      </div>
       <main>
         <header>
           <Brand />
@@ -246,6 +242,8 @@ function App() {
                 <p>Device status unavailable.</p>
               ) : !status.data ? (
                 <p>Checking devices…</p>
+              ) : user ? (
+                <p>Test users cannot use connected devices.</p>
               ) : !status.data.enabled ? (
                 <p>
                   Set <code>CONNECTOR_TOKEN</code> and restart the API to enable
@@ -265,20 +263,11 @@ function App() {
                         {device.platform} · {device.id}
                       </p>
                     </div>
-                    <span>
-                      {status.data?.targetId === device.id
-                        ? `Cua · ${device.tools.length} tools`
-                        : "Standby"}
-                    </span>
+                    <span>{device.tools.length} tools</span>
                   </div>
                 ))
               )}
-              {devices.length > 0 && status.data && !status.data.targetId && (
-                <p>
-                  No active Cua device. Set CUA_DEVICE_ID on the API to the
-                  desired connected ID and restart the API.
-                </p>
-              )}
+
               {calls.length > 0 && (
                 <>
                   <h2>Recent tool calls</h2>

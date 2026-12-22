@@ -25,9 +25,9 @@ function scoped(path: string) {
 
 export function useDevices() {
   return useQuery({
-    queryKey: ["devices"],
+    queryKey: ["devices", user],
     queryFn: async ({ signal }): Promise<DeviceStatus> => {
-      const response = await fetch("/api/devices", { signal });
+      const response = await fetch(scoped("/api/devices"), { signal });
       if (!response.ok) throw new Error("Cannot load devices");
       return response.json();
     },
@@ -65,11 +65,30 @@ export function useAssistant(technical: boolean) {
   useEffect(() => {
     const source = new EventSource(scoped("/api/events"));
     source.onerror = () => setLive(false);
-    source.onmessage = () => {
+    let dirty = false,
+      reading = false,
+      disposed = false;
+    source.onmessage = async () => {
       setLive(true);
-      void client.invalidateQueries({ queryKey: assistantKey });
+      dirty = true;
+      if (reading) return;
+      reading = true;
+      try {
+        while (dirty && !disposed) {
+          dirty = false;
+          await client.invalidateQueries(
+            { queryKey: assistantKey },
+            { cancelRefetch: false },
+          );
+        }
+      } finally {
+        reading = false;
+      }
     };
-    return () => source.close();
+    return () => {
+      disposed = true;
+      source.close();
+    };
   }, [client]);
 
   const thread = useQuery({

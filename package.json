@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "workspaces": [
+    "manual",
     "core",
     "server",
     "frontend",
@@ -12,12 +13,11 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "typecheck": "npm run typecheck --workspaces",
-    "chat": "npm run build -w core && node core/dist/cli_chat.js",
-    "dev": "concurrently -k -n api,events,web \"npm run api\" \"npm run notifications\" \"npm run web\"",
+    "chat": "npm run build -w manual && node manual/dist/cli_chat.js",
+    "dev": "concurrently -k -n api,web \"npm run api\" \"npm run web\"",
     "api": "npm run dev -w server",
-    "notifications": "npm run notifications -w server",
     "web": "npm run dev -w frontend",
-    "test": "npm test -w server",
+    "test": "npm test -w core && npm test -w server && npm test -w connector && npm test -w frontend",
     "connector": "npm run start -w connector",
     "realtime": "npm run start -w realtime",
     "inspector": "node --import tsx realtime/src/inspect.ts"

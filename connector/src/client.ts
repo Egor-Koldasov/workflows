@@ -1,3 +1,4 @@
+import { begin, link, clean, timed, event } from "../../core/src/telemetry.ts";
 import WebSocket from "ws";
 import {
   call,
@@ -17,11 +18,69 @@ export function connectDevice(
   if (protocol !== "wss:" && !(local && protocol === "ws:"))
     throw new Error("Use wss:// for a remote connector.");
 
+  const started = Date.now();
+  const op = begin("homelab.http.client.request", {
+    "http.request.method": "GET",
+    "http.route": "/api/connector",
+  });
+  const parent = op.run(link);
+  let headers: unknown,
+    completed = false;
+  function complete(
+    status?: number,
+    responseHeaders?: unknown,
+    error?: string,
+  ) {
+    if (completed) return;
+    completed = true;
+    op.run(() =>
+      event(
+        "homelab.http.client.request",
+        "Connector WebSocket upgrade",
+        {
+          method: "GET",
+          url,
+          headers,
+          status,
+          responseHeaders,
+          error,
+          elapsedMs: Date.now() - started,
+        },
+        { "http.response.status_code": status },
+      ),
+    );
+    op.end(status !== 101);
+  }
   const socket = new WebSocket(url, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(parent && {
+        traceparent: `00-${parent.traceId}-${parent.spanId}-01`,
+      }),
+    },
+    finishRequest(req) {
+      headers = clean(req.getHeaders());
+      req.end();
+    },
     handshakeTimeout: 10000,
     maxPayload: 4_100_000,
   });
+  socket.once("upgrade", (res) => complete(res.statusCode, res.headers));
+  socket.once("unexpected-response", (_req, res) => {
+    complete(
+      res.statusCode,
+      res.headers,
+      "Upgrade refused. Untrusted response body omitted.",
+    );
+    res.destroy();
+    socket.terminate();
+  });
+  socket.once("error", (error) =>
+    complete(undefined, undefined, error.message),
+  );
+  socket.once("close", () =>
+    complete(undefined, undefined, "Connection closed"),
+  );
   const session = new AbortController();
   const watchdog = setTimeout(() => socket.terminate(), 35000);
   socket.on("ping", () => watchdog.refresh());
@@ -52,7 +111,20 @@ export function connectDevice(
     busy = true;
     let outcome: Outcome;
     try {
-      outcome = await execute(request.invocation, session.signal);
+      const action = request.invocation;
+      outcome = await timed(
+        "workflows.connector.execute",
+        { "workflows.device": device.id, "workflows.action": action.name },
+        async () => {
+          const result = await execute(action, session.signal);
+          event("workflows.connector.result", "Device tool completed", {
+            action,
+            result,
+          });
+          return result;
+        },
+        request.trace,
+      );
     } catch {
       outcome = { error: "Computer action failed. Check the connector." };
     } finally {

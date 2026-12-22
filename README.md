@@ -1,35 +1,30 @@
 # Workflows
 
-A TypeScript lab for building AI agents and experimenting with different clients. The original [loop](core/src/design/agent.ts) and CLI belong to the owner. See [AGENTS.md](AGENTS.md) before editing core.
+A personal TypeScript lab. The main chat runs the [AI SDK engine](core/DESIGN.md) and [Fastify API](server/src/http.ts). The owner maintains the separate [manual loop](manual/src/design/agent.ts) and CLI in `manual/`. See [AGENTS.md](AGENTS.md) before editing it.
 
 ## Run locally
 
-Use Node 22.22+ and npm. Run `npm ci` from the repository root. Keep your existing root `.env`. For a fresh checkout, copy [.env.example](.env.example) to `.env` and supply an access token accepted by the core OpenAI adapter for `gpt-6.3-astra`.
+Use Node 22.22+ and npm. Run `npm ci` from the repository root. Keep your existing ignored root `.env`. For a fresh checkout copy [.env.example](.env.example) to `.env` and supply `ACCESS_TOKEN` for OpenAI Responses with `gpt-6.3-astra`. The server reads it at startup. Refresh expired access and restart the API to release queued input.
 
-Start MongoDB locally or set `MONGODB_URI` to a reachable instance. `MONGODB_DB` selects the database and defaults to `workflows`. The app uses `threads` and the GridFS collections `threadResults.files` and `threadResults.chunks`. Keep all three together when backing up or restoring. Choose a dedicated database for experiments.
+The API uses Homelab MongoDB through the SSH tunnel on this Mac. Run `~/.config/vps1-mongo/tunnel start` if needed. It forwards local port 27018 to the VPS loopback port 27017. The API uses `MONGODB_URI` when set, otherwise it reads `~/.config/vps1-mongo/uri`. For a separate local MongoDB explicitly set `MONGODB_URI=mongodb://127.0.0.1:27017`. The default database is `workflows`. Back up both new collections, `agent_sessions` and `agent_entries`. Previous conversation collections stay untouched. The new application starts with fresh chats.
 
-Each user has one personal assistant. Both local services read `ASSISTANT_USER_ID` from the environment. It defaults to `egor`, matching the CLI. This is a local development identity. There is no login or user selector.
+Run `npm run dev` and open [Workflows](http://127.0.0.1:5173/). Each user has one ongoing conversation, queue and Stop control. The bare URL opens the owner identified by `ASSISTANT_USER_ID` (default `owner`). Try [Alice](http://127.0.0.1:5173/?user=alice) and [Bob](http://127.0.0.1:5173/?user=bob) in separate tabs. Each test ID is case-sensitive with 1–64 ASCII letters, digits, underscores or hyphens and must start with a letter or digit. Repeated or invalid IDs fail. Test users share model credentials and **cannot use devices**, even if the ID matches the owner.
 
-Run `npm run dev` and open [the assistant](http://127.0.0.1:5173). The bare URL resumes the configured user’s conversation, including after a restart. Try “What time is it?” and expand the tool call. The existing CLI is available with `npm run chat` and keeps its own in-memory history.
+This is a private loopback lab with **no login**. Local clients can always open the bare owner URL. Do not publish the UI, API or proxy. Use synthetic data for tests.
 
-For local testing, open [Alice](http://127.0.0.1:5173/?user=alice) and [Bob](http://127.0.0.1:5173/?user=bob) in separate tabs. Each ID has one persistent conversation, queue, live updates and Stop control. Tabs with the same ID share that conversation. A matching `ASSISTANT_USER_ID` opens the original chat. Other IDs are stored under `workflows:test:<id>` so unrelated database records remain untouched. Use one case-sensitive ID with 1–64 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit. Invalid or repeated IDs are rejected.
+| Command | Runs |
+| --- | --- |
+| `npm run dev` | API and frontend together |
+| `npm run web` | React client and Vite proxy on 5173 |
+| `npm run api` | Fastify, worker and server-sent events on 3000 |
+| `npm run connector` | Share a trusted Mac with the owner chat |
+| `npm run chat` | Owner’s manual CLI |
+| `npm run realtime` | Talk to GPT-Live 1.1 in the terminal |
+| `npm run inspector` | Inspect voice traces without starting voice |
+| `npm run typecheck` / `npm run build` | All workspaces |
+| `npm test` | Core, server, connector and frontend checks |
 
-This is a testing shortcut with **no authentication**. Anyone with access can select any test user or open the default chat. All users share the model account and connected devices. Keep this app private and use synthetic data for tests.
-
-Switch between **Chat** and **JSON** in the header. The JSON view shows a separate block for each stored provider item and pending message, including developer instructions, tool definitions, calls and results. **Activity** shows the model, tools, assistant status, live sync and up to three recent tool calls.
-
-| Command                               | Runs                                                      |
-| ------------------------------------- | --------------------------------------------------------- |
-| `npm run web`                         | React client and Vite proxy on 5173                       |
-| `npm run api`                         | Fastify API and loop worker on 3000                       |
-| `npm run notifications`               | Server-sent events on 3001                                |
-| `npm run connector`                   | Share this Mac with the assistant until you stop it       |
-| `npm run realtime`                    | Talk to GPT-Live 1.1 from the terminal                    |
-| `npm run inspector`                   | Inspect voice traces without starting voice               |
-| `npm run typecheck` / `npm run build` | All workspaces                                            |
-| `npm test`                            | Integration tests with real MongoDB and a simulated model |
-
-Tests start a disposable local `mongod` from your PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`.
+Tests start a disposable local `mongod` from PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`. Set `TEST_CUA_DRIVER=1` to check the installed Cua catalog. Run `npm test -w realtime` for the independent voice CLI.
 
 ## Talk to GPT-Live on a Mac
 
@@ -94,55 +89,28 @@ After editing the [inspector sources](realtime/inspector/) or shared redactor, r
 
 ## Connect a Mac
 
-1. Set `CONNECTOR_TOKEN` in the ignored root `.env` on the API host. Generate a random value with `openssl rand -hex 32`. An empty value disables connectors. Start or restart `npm run dev`.
-2. On each trusted Mac, install dependencies with `npm ci`. If the API runs elsewhere, give that Mac its own root `.env` with just the same `CONNECTOR_TOKEN`, the remote `CONNECTOR_URL` and optional device settings. Keep provider and MongoDB credentials on the API host.
-3. Install [Cua Driver and check its permissions](connector/README.md). The connector requires macOS 14+ and runs its own embedded Cua process. Restart both API and connector after upgrading the device protocol.
-4. Run `npm run connector` in a separate terminal. Check **Activity → Connected devices** in the web app. Try “Inspect the Calculator window on this Mac and describe it.” Stop sharing with Ctrl+C.
-
-The connector defaults to `ws://127.0.0.1:3000/api/connector` and uses the hostname for its name and ID. Set `DEVICE_NAME=Office Mac` and `DEVICE_ID=office-mac` to override them. Use a unique, stable ID per device. Duplicate connections with the same ID are refused. Each connector opens an outbound WebSocket, retries after disconnects and needs no inbound port.
-
-For a remote API, set e.g. `CONNECTOR_URL=wss://assistant.example.com/api/connector`. Forward the WebSocket upgrade and Authorization header for that path to the API on port 3000. Use a single API process because it owns the live sockets. **Keep the web app, HTTP API and event stream private or behind an authenticated proxy.** The shared token authenticates connectors only. Anyone who can send the assistant a message can ask it to control connected devices. All trusted connectors share one identity for this prototype.
-
-The model receives the connected driver’s complete native MCP catalog and initialization instructions. The [connector](connector/src/cua.ts) forwards the chosen name and arguments to Cua. **Activity → Tools** lists the active names. Full access includes foreground actions, clipboard, recording, scripts and configuration where permitted by Cua and macOS. Connect only a trusted device. See [setup and limits](connector/README.md).
-
-A single connected Mac is selected automatically. To select a specific Mac, set `CUA_DEVICE_ID` on the API to its exact `DEVICE_ID` and restart the API. Without a selection, multiple connected Macs leave device tools unavailable. A turn stays bound to one connection even if another Mac connects or replaces it.
-
-The [server](server/src/deviceTools.ts) appends Cua definitions and instructions when needed, then keeps the existing model input intact. Every later request includes prior results, even after a restart. **Screenshots, accessibility text, scripts, tool inputs and results can contain private information.** They are stored in MongoDB, visible in JSON and sent back to the model. Keep sensitive material out of scope. Old receipt-only entries remain as recorded. Their original contents cannot be recovered.
-
-[History storage](server/src/history.ts) writes tool results of 8 KiB or more to GridFS before appending their location under the thread lease. The server restores the full result for model calls and JSON. Chat points to JSON for large results. A failed upload or missing result blocks the turn. A crash between upload and append can leave unreferenced files. The thread index, messages, queue and small items still share MongoDB's 16 MiB document limit.
-
-The main chat has no automatic context compaction. Model input costs, storage, JSON view size and load time grow with history. Exceeding the provider context or storage limit can stop further turns. Workflows does not silently shorten history. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
-
-## Send a correction or stop a task
-
-You can send while the assistant is working. Messages received during a tool call join its result in the next model request. An already running request cannot see new input. When it finishes without another tool step, queued messages start the next turn. A queued correction cannot undo a device action already dispatched.
-
-Use the square **Stop current task** button beside Send to cancel the displayed turn. The API aborts the active provider request and disconnects an in-flight device action. The connector reconnects automatically. Check the device before retrying an uncertain action. Unsent follow-ups stay queued. After a crash, lease recovery can take up to about 75 seconds. An orphaned computer call receives an interrupted result when you continue.
-
-If the configured access token has expired or the provider rejects authorization, refresh the Workflows credentials and restart the API. The worker leaves unanswered inputs queued and reports the access problem in chat.
+Set the same random `CONNECTOR_TOKEN` in the API and trusted connector environments (generate with `openssl rand -hex 32`). Leave it blank to disable connections. Restart the API and run `npm run connector` in another terminal. Set distinct stable `DEVICE_ID` values on multiple Macs. See [driver installation and limits](connector/README.md). **Bash runs with the connected OS user’s privileges**, without a sandbox or per-command confirmation. Cua can interact with the desktop. Close the connector with Ctrl+C to stop sharing. Use only trusted devices.
 
 ## Follow a turn
 
-1. [The client](frontend/src/Composer.tsx) creates a UUID for the message. [The API](server/src/http.ts) validates its text and returns 202 once MongoDB accepts it. Retries reuse that message ID.
-2. [The assistant](server/src/assistant.ts) calls `LlmLoop.wakeUp({ tools }, connectors, userId)`. Each caller chooses its tools explicitly. The CLI and server use `LlmLoop.baseTools()` for the clock. The server adds device tools when connectors are enabled. The existing `leaseMainThread` returns the user ID as the main thread key. The [MongoDB adapter](core/src/db/mongodb/mongo-storage.ts) leases that key so simultaneous sends run in order. It removes only the queued IDs included in each input append, in that same write.
-3. The adapter stores provider items, including tool calls and results. It buffers synchronous status callbacks until the worker releases the lease. The worker then checks for more input. Recovery checks only this user's lease on startup and every 15 seconds. An expired lease marks an interrupted turn failed. Already consumed requests are never automatically resent to the provider.
-4. Each visible write increments a revision. [The notification process](server/src/events.ts) checks the user's revision every 750 ms while clients are connected. Clients refresh on changes and reconnects. They fall back to periodic reads while disconnected.
+Send a correction while the model or tools are busy. Inputs persist immediately and enter the next model step after the current batch. Stop aborts the current stream or dispatch. It cannot undo work. An interrupted action has an uncertain outcome. Check before repeating it. The API recovers expired worker leases and picks up pending messages every 15 seconds. It never replays the previous dispatch. After an error before input admission, resolve the problem and send a follow-up to resume. Use a single API process for live updates and cancellation.
 
-## Add another frontend
+- **Chat** shows streaming text, the queue and tools. **JSON** shows durable records including prompt and catalog changes, tool inputs and results, checkpoints and pending input. Provider-encrypted continuation data is hidden. **Activity** shows current status.
+- Edit [prompt.md](core/prompt.md) to append a diff and the full new instructions at the next step. Add `core/skills/<name>/SKILL.md` with matching YAML `name` and a short `description`. The model sees the catalog first and uses `load_skill` for the body.
+- Edit [disabled-tools.json](core/disabled-tools.json) to disable individual tools, a device namespace or a qualified member. For example, `["bash"]` disables Bash on every device. Remove entries to enable them again. The engine checks before dispatch. New connections become available next turn. Historical definitions stay intact between checkpoints.
+- The engine budgets context using reported token usage plus estimates for new items and images. It starts compaction near 80% of `WORKFLOWS_CONTEXT_TOKENS` (default 100000). A completed checkpoint begins with the current full prompt and a model handoff, followed by current tools. Very large pairs go to the summarizer as ordered data fragments. Summaries can miss details. Original records remain available even if compaction fails. A catalog larger than the available budget requires fewer connected devices or a larger supported budget.
+- Large records span 4 MiB chunks. A fenced session update publishes them and removes the corresponding queue items. A crash can leave unpublished chunks. The session index, deduplication IDs and queue together must fit one MongoDB document. Long chats and image-heavy histories also increase read and rendering cost. Turns stop after 64 steps.
 
-Use [the JSON types](server/src/contract.ts) and proxy these paths as in [Vite](frontend/vite.config.ts). Clients need no database credentials, provider SDK, user ID, or thread ID.
+## Operations and privacy
 
-| Request                             | Result                                                                                                  |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `GET /api/assistant`                | Current conversation, setup, status and revision. An unused assistant returns an empty list of entries. |
-| `GET /api/assistant?view=technical` | The same snapshot with `raw.items` and `raw.queue` in storage order.                                    |
-| `POST /api/assistant/messages`      | Send JSON `{"id":"<message UUID>","text":"Hello"}`. The first message starts the history.               |
-| `POST /api/assistant/stop` | Send `{"activeId":"<current turn UUID>"}` from the latest snapshot. Stale IDs cannot stop a later turn. |
-| `GET /api/events`                   | EventSource sends `null` on connection and a revision number when the conversation changes.             |
-| `GET /api/devices`                  | Returns `enabled` and the current `devices` list with IDs, names, platforms and tools.                  |
+Homelab Status checks `HEAD /api/devices` on 3000 and the page title on 5173. Live refresh uses `GET /api/events` on the same API. There is no separate events service. The frontend fetches `GET /api/assistant` with optional `view=technical`. Message and Stop endpoints accept JSON at `/api/assistant/messages` (UUID `id`, `text`) and `/api/assistant/stop` (`activeId`). Apply the same optional `user` query to all calls.
 
-## Boundaries
+OpenAI requests use `store: false`. Workflows keeps history and sends structured OpenTelemetry events to the local Homelab Collector at `127.0.0.1:14318`. The API and connector log HTTP requests, model attempts, tools, usage and infrastructure events. Group `payload.json` chunks by `event.id` and sort numerically by `payload.offset`. Check `payload.length` for missing chunks. The exporter is best effort. Collector outages and buffer limits can lose telemetry. Use `OTEL_SDK_DISABLED=true` to turn it off.
 
-For the loopback API, append `?user=alice` to assistant reads, messages, Stop and `/api/events`. Use `?view=technical&user=alice` for JSON. Device discovery remains shared. The core can log provider errors with request context. The UI receives completed items, without token-by-token streaming.
+Treat MongoDB and ClickHouse as sensitive. Text and known credential fields are redacted before persistence and logging. Sensitive tool arguments are rejected before execution. Redaction cannot reliably identify arbitrary secrets or read pixels. Screen images, file contents and conversation data can reach the model and stay in storage until manual cleanup. Never use a credential-bearing screen or file for testing.
 
-The conversation continues without automatic resets. For now, the loop sends the full history to the model, and each user's history and queue must fit in one MongoDB document (16 MiB). Model context limits also apply. Compaction, summarization and sub-agent threads are future work.
+From the Workflows root, inspect recent trace IDs without printing payloads.
+
+```sh
+echo "SELECT Timestamp, TraceId, EventName FROM otel_logs WHERE ServiceName IN ('workflows-api','workflows-connector') ORDER BY Timestamp DESC LIMIT 20" | ../infra/telemetry/query.sh
+```

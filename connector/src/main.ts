@@ -1,8 +1,11 @@
+import { bash, runBash } from "./bash.ts";
+import { event, startTelemetry, shutdown } from "../../core/src/telemetry.ts";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { connectDevice } from "./client.ts";
 import { device } from "./protocol.ts";
 
+startTelemetry("workflows-connector");
 const token = process.env.CONNECTOR_TOKEN?.trim();
 if (!token)
   throw new Error("Set CONNECTOR_TOKEN on both the API and the device.");
@@ -24,13 +27,23 @@ console.log(
 let retry = 1000;
 while (true) {
   const { client, catalog, execute, close } = await openCua();
+  if (catalog.tools.some((t) => t.name === bash.name))
+    throw Error("Driver name conflicts with Bash");
+  catalog.tools.push(bash);
+  event("workflows.connector.connect", "Connecting device", {
+    id: mac.id,
+    tools: catalog.tools.length,
+    host: new URL(url).host,
+  });
   const socket = connectDevice(
     url,
     token,
     device.parse({ ...mac, catalog }),
     async (invocation, signal) => {
       try {
-        return await execute(invocation, signal);
+        return invocation.name === "bash"
+          ? await runBash(invocation.arguments, signal)
+          : await execute(invocation, signal);
       } catch {
         // A canceled or timed out dispatch has an unknown outcome. Drop this
         // session and its view handles instead of replaying the action.
@@ -42,21 +55,30 @@ while (true) {
   client.onclose = () => socket.terminate();
   const stop = () => {
     socket.terminate();
-    void close().finally(() => process.exit(0));
+    void close()
+      .finally(shutdown)
+      .finally(() => process.exit(0));
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   socket.on("open", () => {
-    console.log("Connected with", catalog.tools.length, "Cua tools");
+    event("workflows.connector.connected", "Device connected", { id: mac.id });
+    console.log("Connected with", catalog.tools.length, "device tools");
     retry = 1000;
   });
-  socket.on("error", (error) => console.error(error.message));
+  socket.on("error", () =>
+    event("workflows.connector.error", "Connection failed"),
+  );
   const code = await new Promise<number>((resolve) =>
     socket.once("close", resolve),
   );
   process.off("SIGINT", stop);
   process.off("SIGTERM", stop);
   await close();
+  event("workflows.connector.disconnected", "Device disconnected", {
+    code,
+    retry,
+  });
   // A stale session can take two heartbeats to disappear after a network break.
   if (code === 1008) {
     console.error("Registration refused. Check DEVICE_ID for conflicts.");

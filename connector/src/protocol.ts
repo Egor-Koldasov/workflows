@@ -37,7 +37,17 @@ const invocation = z.strictObject({
   arguments: z.record(z.string(), z.unknown()),
 });
 export type Invocation = z.infer<typeof invocation>;
-export const call = z.strictObject({ id: z.uuid(), invocation });
+export const call = z.strictObject({
+  id: z.uuid(),
+  invocation,
+  trace: z
+    .object({
+      traceId: z.string().regex(/^[0-9a-f]{32}$/),
+      spanId: z.string().regex(/^[0-9a-f]{16}$/),
+      traceFlags: z.number(),
+    })
+    .optional(),
+});
 const outcome = z.union([
   z.strictObject({ error: z.string() }),
   z.object({
