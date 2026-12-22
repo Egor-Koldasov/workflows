@@ -8,13 +8,14 @@ if (!token)
   throw new Error("Set CONNECTOR_TOKEN on both the API and the device.");
 if (process.platform !== "darwin")
   throw new Error("Computer use currently requires macOS.");
-const { computerUse } = await import("./mac.ts");
+const { openCua } = await import("./cua.ts");
 const url = process.env.CONNECTOR_URL || "ws://127.0.0.1:3000/api/connector";
 const name = hostname().replace(/\.local$/, "");
 const mac = device.parse({
   id: process.env.DEVICE_ID || name.toLowerCase().replace(/[^a-z0-9._-]/g, "-"),
   name: process.env.DEVICE_NAME || name,
   platform: "macOS",
+  driver: "cua",
   tools: ["computer_use"],
 });
 
@@ -23,7 +24,24 @@ console.log(
 );
 let retry = 1000;
 while (true) {
-  const socket = connectDevice(url, token, mac, computerUse);
+  const { client, execute, close } = await openCua();
+  const socket = connectDevice(url, token, mac, async (action, signal) => {
+    try {
+      return await execute(action, signal);
+    } catch {
+      // A canceled or timed out dispatch has an unknown outcome. Drop this
+      // session and its view handles instead of replaying the action.
+      socket.terminate();
+      return { error: "Cua connection lost. Inspect again before retrying." };
+    }
+  });
+  client.onclose = () => socket.terminate();
+  const stop = () => {
+    socket.terminate();
+    void close().finally(() => process.exit(0));
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
   socket.on("open", () => {
     console.log("Connected");
     retry = 1000;
@@ -32,6 +50,9 @@ while (true) {
   const code = await new Promise<number>((resolve) =>
     socket.once("close", resolve),
   );
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  await close();
   // A stale session can take two heartbeats to disappear after a network break.
   if (code === 1008) {
     console.error("Registration refused. Check DEVICE_ID for conflicts.");

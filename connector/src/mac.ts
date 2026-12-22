@@ -1,202 +1,347 @@
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
-import koffi from "koffi";
-import type { Action, Outcome } from "./protocol.ts";
+import { randomUUID } from "node:crypto";
+import { outcome, type Action, type Outcome } from "./protocol.ts";
 
-const run = promisify(execFile);
-const cg = koffi.load(
-  "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
-);
-const cf = koffi.load(
-  "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
-);
-const release = cf.func("void CFRelease(void *)");
-const mainDisplay = cg.func("uint32_t CGMainDisplayID()");
-const point = koffi.struct({ x: "double", y: "double" });
-const rect = koffi.struct({
-  x: "double",
-  y: "double",
-  width: "double",
-  height: "double",
-});
-const bounds = cg.func("CGDisplayBounds", rect, ["uint32_t"]);
-const canCapture = cg.func("bool CGPreflightScreenCaptureAccess()");
-const canPost = cg.func("bool CGPreflightPostEventAccess()");
-const mouse = cg.func("CGEventCreateMouseEvent", "void *", [
-  "void *",
-  "uint32_t",
-  point,
-  "uint32_t",
-]);
-const scroll = cg.func(
-  "void *CGEventCreateScrollWheelEvent2(void *, uint32_t, uint32_t, int32_t, int32_t, int32_t)",
-);
-const keyboard = cg.func(
-  "void *CGEventCreateKeyboardEvent(void *, uint16_t, bool)",
-);
-const unicode = cg.func(
-  "void CGEventKeyboardSetUnicodeString(void *, size_t, const uint16_t *)",
-);
-const setFlags = cg.func("void CGEventSetFlags(void *, uint64_t)");
-const setField = cg.func(
-  "void CGEventSetIntegerValueField(void *, uint32_t, int64_t)",
-);
-const post = cg.func("void CGEventPost(uint32_t, void *)");
-
-// macOS virtual key codes (US layout) and CGEventFlags.
-const keys: Record<string, number> = {
-  a: 0,
-  s: 1,
-  d: 2,
-  f: 3,
-  h: 4,
-  g: 5,
-  z: 6,
-  x: 7,
-  c: 8,
-  v: 9,
-  b: 11,
-  q: 12,
-  w: 13,
-  e: 14,
-  r: 15,
-  y: 16,
-  t: 17,
-  1: 18,
-  2: 19,
-  3: 20,
-  4: 21,
-  6: 22,
-  5: 23,
-  9: 25,
-  7: 26,
-  8: 28,
-  0: 29,
-  o: 31,
-  u: 32,
-  i: 34,
-  p: 35,
-  enter: 36,
-  l: 37,
-  j: 38,
-  k: 40,
-  n: 45,
-  m: 46,
-  tab: 48,
-  space: 49,
-  backspace: 51,
-  escape: 53,
-  home: 115,
-  pageup: 116,
-  delete: 117,
-  end: 119,
-  pagedown: 121,
-  left: 123,
-  right: 124,
-  down: 125,
-  up: 126,
+type Fields = Record<string, unknown>;
+type Reply = {
+  isError?: boolean;
+  structuredContent?: Fields;
+  content: Array<{
+    type: string;
+    text?: unknown;
+    data?: unknown;
+    mimeType?: unknown;
+  }>;
 };
-const flags = {
-  shift: 1 << 17,
-  control: 1 << 18,
-  option: 1 << 19,
-  command: 1 << 20,
-};
-
-function emit(event: unknown, configure?: (event: unknown) => void) {
-  if (!event) throw new Error("Cannot create input event");
-  try {
-    configure?.(event);
-    post(0, event);
-  } finally {
-    release(event);
-  }
-}
-
-async function screenshot(width: number, height: number): Promise<Outcome> {
-  if (!canCapture())
-    return {
-      error:
-        "Allow Screen Recording for the connector's terminal in macOS Privacy & Security.",
-    };
-  const dir = await mkdtemp(join(tmpdir(), "workflows-"));
-  try {
-    const file = join(dir, "screen.jpg");
-    await run("/usr/sbin/screencapture", ["-x", "-m", "-t", "jpg", file], {
-      timeout: 6000,
-    });
-    await run("/usr/bin/sips", ["-z", String(height), String(width), file], {
-      timeout: 6000,
-    });
-    const jpeg = await readFile(file, "base64");
-    if (jpeg.length > 4_000_000)
-      return { error: "Screenshot exceeds size limit" };
-    return { width, height, jpeg };
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-export async function computerUse(
-  action: Action,
+export type Call = (
+  name: string,
+  args: Fields,
   signal: AbortSignal,
-): Promise<Outcome> {
-  // Pointer events use logical points, even on Retina displays.
-  const screen = bounds(mainDisplay());
-  const scale = Math.min(1, 1600 / Math.max(screen.width, screen.height));
-  const width = Math.round(screen.width * scale);
-  const height = Math.round(screen.height * scale);
-  if (action.type === "screenshot") return screenshot(width, height);
-  if (!canPost())
-    return {
-      error:
-        "Allow Accessibility for the connector's terminal in macOS Privacy & Security.",
-    };
+) => Promise<Reply>;
+type View =
+  | {
+      kind: "window";
+      pid: number;
+      window_id: number;
+      snapshot?: string;
+      capture?: string;
+      width: number;
+      height: number;
+    }
+  | { kind: "tab"; target_id: string; tab_id: string };
+const background = { delivery_mode: "background" };
+const image = {
+  include_screenshot: true,
+  screenshot_format: "jpeg",
+  max_image_dimension: 1280,
+  screenshot_quality: 80,
+};
+const session = "Workflows";
+const unavailable = {
+  error: "View expired or wrong target. Inspect that window or tab again.",
+};
+const modifier = {
+  command: "cmd",
+  option: "option",
+  control: "ctrl",
+  shift: "shift",
+};
+const clip = (value: string) =>
+  value.length <= 16000
+    ? value
+    : value.slice(0, 15900) + "\n[Truncated. Narrow the query.]";
+function describe(r: Reply) {
+  return r.content
+    .filter((c) => c.type === "text" && typeof c.text === "string")
+    .map((c) => c.text)
+    .join("\n");
+}
+function failure(r: Reply) {
+  const code = r.structuredContent?.code;
+  return {
+    error: (
+      "Cua " +
+      (typeof code === "string" ? code + ": " : "") +
+      (describe(r) || "action refused. Inspect the target again.")
+    ).slice(0, 500),
+  };
+}
 
-  if ("x" in action) {
-    if (action.x >= width || action.y >= height)
-      return { error: "Outside the main display. Take another screenshot." };
-    const location = {
-      x: (action.x * screen.width) / width,
-      y: (action.y * screen.height) / height,
+// An observation authorizes one action on that exact surface. Never infer a
+// target from the frontmost window, cursor, selected tab or a previous socket.
+export function controls(call: Call, allowProfile = false) {
+  const views = new Map<string, View>();
+  return async function execute(
+    action: Action,
+    signal: AbortSignal,
+  ): Promise<Outcome> {
+    const run = (name: string, args: Fields) =>
+      call(name, { ...args, session }, signal);
+    const act = async (name: string, args: Fields) => {
+      const r = await run(name, args);
+      if (r.isError) return failure(r);
+      return {
+        observation: clip(
+          describe(r) || "Dispatched. Inspect again to verify.",
+        ),
+      };
     };
-    emit(mouse(null, 5, location, 0)); // mouse moved
-    if (action.type === "scroll") {
-      await delay(50, undefined, { signal });
-      emit(scroll(null, 0, 1, -action.pixels, 0, 0));
-    } else if (action.type === "click") {
-      const right = action.button === "right";
-      const count = action.button === "double" ? 2 : 1;
-      for (let i = 1; i <= count; i++) {
-        // Mouse down/up, with kCGMouseEventClickState set for double-clicks.
-        for (const kind of right ? [3, 4] : [1, 2])
-          emit(mouse(null, kind, location, Number(right)), (e) =>
-            setField(e, 1, i),
-          );
+    if (signal.aborted) return { error: "Disconnected." };
+    switch (action.type) {
+      case "list_windows": {
+        const r = await run(
+          "list_windows",
+          action.app ? { app: action.app } : {},
+        );
+        if (r.isError) return failure(r);
+        const windows = r.structuredContent?.windows;
+        return {
+          observation: clip(
+            Array.isArray(windows)
+              ? windows
+                  .map(({ app_name, title, pid, window_id, minimized }) =>
+                    JSON.stringify({
+                      app_name,
+                      title,
+                      pid,
+                      window_id,
+                      minimized,
+                    }),
+                  )
+                  .join("\n") || "No matching windows"
+              : describe(r),
+          ),
+        };
+      }
+      case "prepare_browser":
+        if (!allowProfile)
+          return {
+            error:
+              "Existing-profile attachment is off. Only the Mac owner can enable CUA_ALLOW_EXISTING_PROFILE locally.",
+          };
+        return act("browser_prepare", {
+          pid: action.pid,
+          window_id: action.window_id,
+          ...background,
+          strategy: { kind: "existing_profile" },
+          allow_launch: false,
+        });
+      case "bind_browser": {
+        const r = await run("get_browser_state", {
+          pid: action.pid,
+          window_id: action.window_id,
+        });
+        if (r.isError) return failure(r);
+        if (r.structuredContent?.mutation_allowed === false)
+          return {
+            error:
+              "Cua could not establish an exact browser binding. Choose another window.",
+          };
+        return { observation: clip(describe(r)) };
+      }
+      case "inspect_tab":
+      case "inspect_window": {
+        const native = action.type === "inspect_window";
+        const options = {
+          ...image,
+          ...(action.query ? { query: action.query } : {}),
+        };
+        const r = native
+          ? await run("get_window_state", {
+              ...options,
+              pid: action.pid,
+              window_id: action.window_id,
+              include_accessibility_tree: true,
+              tree_format: "markdown",
+              max_elements: 180,
+            })
+          : await run("get_browser_state", {
+              ...options,
+              target_id: action.target_id,
+              tab_id: action.tab_id,
+              snapshot_format: "semantic_v2",
+              include_snapshot: true,
+            });
+        if (r.isError) return failure(r);
+        const d = r.structuredContent ?? {};
+        const ref = randomUUID();
+        const observation = clip(describe(r) || JSON.stringify(d));
+        const frame = r.content.find(
+          (c) => c.type === "image" && c.mimeType === "image/jpeg",
+        );
+        const width = Number(d.screenshot_width),
+          height = Number(d.screenshot_height);
+        if (
+          native &&
+          (d.pid !== action.pid || d.window_id !== action.window_id)
+        )
+          return {
+            error: "Cua did not confirm this window. Refresh list_windows.",
+          };
+        const hasPixels =
+          frame &&
+          d.screenshot_frame_valid !== false &&
+          width > 0 &&
+          height > 0;
+        const parsed = outcome.safeParse({
+          observation,
+          view: ref,
+          ...(hasPixels ? { width, height, jpeg: frame.data } : {}),
+        });
+        if (!parsed.success)
+          return {
+            error:
+              "Cua observation exceeded the image limit or returned an invalid JPEG.",
+          };
+        // A newer snapshot invalidates older coordinate spaces on that surface.
+        for (const [key, v] of views) {
+          if (
+            action.type === "inspect_window"
+              ? v.kind === "window" &&
+                action.pid === v.pid &&
+                action.window_id === v.window_id
+              : v.kind === "tab" &&
+                action.target_id === v.target_id &&
+                action.tab_id === v.tab_id
+          )
+            views.delete(key);
+        }
+        if (views.size >= 16) views.delete(views.keys().next().value!);
+        views.set(
+          ref,
+          native
+            ? {
+                kind: "window",
+                pid: action.pid,
+                window_id: action.window_id,
+                width: hasPixels ? width : 0,
+                height: hasPixels ? height : 0,
+                snapshot:
+                  typeof d.snapshot_id === "string" ? d.snapshot_id : undefined,
+                capture:
+                  typeof d.capture_id === "string" ? d.capture_id : undefined,
+              }
+            : {
+                kind: "tab",
+                target_id: action.target_id,
+                tab_id: action.tab_id,
+              },
+        );
+        return parsed.data;
       }
     }
-  } else if (action.type === "key") {
-    const modifiers = action.modifiers.reduce(
-      (bits, key) => bits | flags[key],
-      0,
-    );
-    for (const down of [true, false])
-      emit(keyboard(null, keys[action.key], down), (e) =>
-        setFlags(e, modifiers),
-      );
-  } else {
-    // Keep surrogate pairs intact and stay below the per-event Unicode limit.
-    for (const chunk of action.text.match(/[\s\S]{1,10}/gu) ?? []) {
-      for (const down of [true, false])
-        emit(keyboard(null, 0, down), (e) =>
-          unicode(e, chunk.length, Buffer.from(chunk, "utf16le")),
-        );
-      await delay(8, undefined, { signal });
+    const target = views.get(action.view);
+    if (!target) return unavailable;
+    views.delete(action.view);
+    if (target.kind === "tab") {
+      const tab = { target_id: target.target_id, tab_id: target.tab_id };
+      switch (action.type) {
+        case "tab_navigate": {
+          let url: URL;
+          try {
+            url = new URL(action.url);
+          } catch {
+            return { error: "Invalid web URL." };
+          }
+          if (
+            !["https:", "http:"].includes(url.protocol) ||
+            url.username ||
+            url.password
+          )
+            return { error: "Use a web URL without credentials." };
+          return act("browser_navigate", { ...tab, url: url.href });
+        }
+        case "tab_click":
+          return action.button === "left"
+            ? act("browser_click", { ...tab, ...background, ref: action.ref })
+            : act("browser_pointer", {
+                ...tab,
+                ...background,
+                action: action.button + "_click",
+                ref: action.ref,
+              });
+        case "tab_scroll":
+          return act("browser_pointer", {
+            ...tab,
+            ...background,
+            action: "scroll",
+            ref: action.ref,
+            delta_y: action.pixels,
+            delta_x: 0,
+          });
+        case "tab_type":
+          return act("browser_type", {
+            ...tab,
+            ref: action.ref,
+            text: action.text,
+            replace: action.replace,
+          });
+        default:
+          return unavailable;
+      }
     }
-  }
-  return { ok: true };
+    const win = { pid: target.pid, window_id: target.window_id };
+    const scoped = { ...win, ...background, scope: "window" };
+    if (
+      "x" in action &&
+      (action.x >= target.width || action.y >= target.height)
+    )
+      return {
+        error:
+          "Outside the latest window screenshot. Inspect the window again.",
+      };
+    if (
+      "element_token" in action &&
+      (!target.snapshot ||
+        !action.element_token.startsWith(target.snapshot + ":"))
+    )
+      return { error: "Use the current snapshot's element_token." };
+    switch (action.type) {
+      case "move":
+        return act("move_cursor", {
+          ...background,
+          target: { kind: "window", ...win },
+          x: action.x,
+          y: action.y,
+        });
+      case "click":
+        return act("click", {
+          ...scoped,
+          x: action.x,
+          y: action.y,
+          button: action.button === "right" ? "right" : "left",
+          count: action.button === "double" ? 2 : 1,
+          ...(target.capture ? { capture_id: target.capture } : {}),
+        });
+      case "scroll":
+        return act("scroll", {
+          ...scoped,
+          x: action.x,
+          y: action.y,
+          direction: action.direction,
+          amount: action.amount,
+        });
+      case "press_element":
+        return act("click", { ...scoped, element_token: action.element_token });
+      case "set_value":
+        return act("set_value", {
+          ...win,
+          element_token: action.element_token,
+          value: action.text,
+        });
+      case "type":
+        return act("type_text", {
+          ...scoped,
+          text: action.text,
+          literal: true,
+        });
+      case "key":
+        return act("press_key", {
+          ...scoped,
+          key: action.key === "enter" ? "return" : action.key,
+          modifiers: action.modifiers.map((k) => modifier[k]),
+        });
+      default:
+        return unavailable;
+    }
+  };
 }

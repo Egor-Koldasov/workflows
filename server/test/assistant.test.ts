@@ -304,6 +304,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
   });
   const actions: string[] = [];
   const jpeg = "/9j/AA==";
+  const view = randomUUID();
   connectDevice(
     address.replace("http:", "ws:") + "/api/connector",
     token,
@@ -311,12 +312,13 @@ test("an existing thread gains device tools and screenshots reach only the next 
       id: "office",
       name: "Office Mac",
       platform: "macOS",
+      driver: "cua",
       tools: ["computer_use"],
     },
     async (action) => {
       actions.push(action.type);
-      return action.type === "screenshot"
-        ? { width: 320, height: 240, jpeg }
+      return action.type === "inspect_window"
+        ? { width: 320, height: 240, jpeg, view, observation: "AXButton" }
         : { ok: true };
     },
   );
@@ -347,12 +349,17 @@ test("an existing thread gains device tools and screenshots reach only the next 
       case 2:
         return call("computer_use", {
           deviceId: "office",
-          action: { type: "screenshot" },
+          action: {
+            type: "inspect_window",
+            pid: 100,
+            window_id: 42,
+            query: "",
+          },
         });
       case 3:
         return call("computer_use", {
           deviceId: "office",
-          action: { type: "click", x: 10, y: 20, button: "left" },
+          action: { type: "click", view, x: 10, y: 20, button: "left" },
         });
       default:
         return reply("Done");
@@ -360,7 +367,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
   };
   await enabled.send({ id: randomUUID(), text: "Click on my Office Mac" });
   await enabled.stop();
-  assert.deepEqual(actions, ["screenshot", "click"]);
+  assert.deepEqual(actions, ["inspect_window", "click"]);
   assert.equal(requests.length, 4);
   assert.match(requests[0], /computer_use/);
   assert.match(requests[1], /Office Mac/);
@@ -382,7 +389,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
       (item) =>
         (item.providerApiData as { type: string }).type === "additional_tools",
     ).length,
-    3,
+    1,
   );
 });
 
@@ -403,7 +410,12 @@ test("a worker restart never replays an interrupted computer action", async (t) 
         name: "computer_use",
         arguments: JSON.stringify({
           deviceId: "mac",
-          action: { type: "key", key: "enter", modifiers: [] },
+          action: {
+            type: "key",
+            view: randomUUID(),
+            key: "enter",
+            modifiers: [],
+          },
         }),
       },
     ],

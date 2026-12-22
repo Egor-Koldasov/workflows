@@ -129,13 +129,13 @@ export class Assistant {
   private async drain() {
     const execute = (storage: TurnStorage) => {
       const tools = LlmLoop.baseTools();
-      const device = this.devices && deviceTools(this.devices, this.provider);
-      if (device) tools.push(...device.tools);
+      const device = deviceTools(this.devices, this.provider);
+      tools.push(...device.tools);
       return LlmLoop.wakeUp(
         { tools },
         {
           ...storage,
-          apiProvider: device?.apiProvider ?? this.provider,
+          apiProvider: device.apiProvider,
         },
         this.userId,
       );

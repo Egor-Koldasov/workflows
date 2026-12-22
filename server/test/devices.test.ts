@@ -10,9 +10,20 @@ import { type Device } from "../../connector/src/protocol.ts";
 import { Devices } from "../src/devices.ts";
 
 function mac(id: string): Device {
-  return { id, name: "Mac", platform: "macOS", tools: ["computer_use"] };
+  return {
+    id,
+    name: "Mac",
+    platform: "macOS",
+    driver: "cua",
+    tools: ["computer_use"],
+  };
 }
-const screenshot = { type: "screenshot" } as const;
+const screenshot = {
+  type: "inspect_window",
+  pid: 100,
+  window_id: 42,
+  query: "",
+} as const;
 
 async function setup(t: TestContext, timeout = 2000) {
   const token = randomUUID();
