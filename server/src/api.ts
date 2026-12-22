@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MongoClient } from "mongodb";
-import { accessReady, openai } from "../../core/src/model.ts";
+import { Authorization } from "./auth.ts";
 import {
   startTelemetry,
   event,
@@ -13,7 +13,9 @@ import {
 import { createApi } from "./http.ts";
 
 startTelemetry("workflows-api");
-const token = process.env.ACCESS_TOKEN ?? "";
+const auth = new Authorization(
+  fileURLToPath(new URL("../../.env", import.meta.url)),
+);
 async function start() {
   const uri =
     process.env.MONGODB_URI ||
@@ -75,8 +77,10 @@ async function start() {
     db,
     root: fileURLToPath(new URL("../../core/", import.meta.url)),
     owner: process.env.ASSISTANT_USER_ID || "owner",
-    generate: openai(() => token),
-    ready: () => accessReady(token),
+    generate: auth.generate,
+    ready: auth.ready,
+    prepare: auth.prepare,
+    issue: auth.issue,
     connectorToken: process.env.CONNECTOR_TOKEN?.trim() ?? "",
     budget,
   });
@@ -91,20 +95,22 @@ async function start() {
     engine.ready() ? "" : "Model access unavailable",
   );
   const scan = () =>
-    timed("workflows.queue.recover", {}, () => engine.recover()).catch(() =>
-      console.error("Workflows queue recovery failed"),
-    );
+    timed("workflows.queue.recover", {}, async () => {
+      await auth.prepare();
+      await engine.recover();
+    }).catch(() => console.error("Workflows queue recovery failed"));
   const timer = setInterval(scan, 15000);
-  await scan();
   const close = async () => {
     clearInterval(timer);
     event("workflows.service.stop", "API stopping");
     await app.close();
+    await auth.settled();
     await client.close();
     await shutdown();
   };
   process.once("SIGTERM", close);
   process.once("SIGINT", close);
+  await scan();
 }
 start().catch(async (error) => {
   event("workflows.service.failed", "Startup failed", { error: error.message });

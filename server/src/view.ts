@@ -72,7 +72,8 @@ export async function view(
     entries,
     status: blocked ? "failed" : (head?.status ?? "idle"),
     problem: blocked
-      ? "Refresh Workflows authorization and restart. Messages are queued."
+      ? (engine.options.issue?.() ?? "Check Workflows model access.") +
+        " Messages are queued."
       : head?.problem,
     activeId: active?.turn,
     setup: {

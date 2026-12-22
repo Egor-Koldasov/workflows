@@ -20,6 +20,8 @@ type Config = {
   owner: string;
   generate: Generate;
   ready: () => boolean;
+  prepare?: () => Promise<void>;
+  issue?: () => string;
   connectorToken: string;
   budget?: number;
 };

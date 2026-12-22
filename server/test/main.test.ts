@@ -1,3 +1,7 @@
+import { Authorization } from "../src/auth.ts";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { test, after, beforeEach, type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
@@ -15,6 +19,7 @@ import {
   user,
 } from "../../core/src/tools.ts";
 import {
+  AccessProblem,
   openai,
   type Generate,
   type Generation,
@@ -372,7 +377,8 @@ test("expired authorization holds work; a rejected request restores input withou
   const { engine } = await boot(
     t,
     async () => {
-      throw Object.assign(Error("auth"), { statusCode: 401 });
+      ready = false;
+      throw new AccessProblem("Unavailable");
     },
     100000,
     () => ready,
@@ -427,4 +433,175 @@ test("Stop during initial admission does not restart the canceled request", asyn
   await engine.idle(owner);
   assert.equal(calls, 0);
   assert.equal((await store.heads.findOne({ _id: owner }))?.status, "stopped");
+});
+test("renewal outage after a tool resumes from its result once, with no duplicated inputs", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "workflows-resume-"));
+  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  const file = join(folder, ".env");
+  const env = {
+    CLIENT_ID: "client",
+    ACCESS_TOKEN: "initial",
+    REFRESH_TOKEN: "synthetic-refresh",
+  };
+  writeFileSync(
+    file,
+    Object.entries(env)
+      .map(([k, v]) => k + "=" + v)
+      .join("\n"),
+  );
+  let clock = Date.now(),
+    grants = 0,
+    calls = 0;
+  const auth = new Authorization(
+    file,
+    env,
+    async (url, init) => {
+      if (String(url).endsWith("/oauth/token"))
+        return ++grants === 1
+          ? new Response(null, { status: 503 })
+          : Response.json({ access_token: "renewed" });
+      const req = JSON.parse(String(init?.body));
+      const item = {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_time",
+        arguments: "{}",
+        name: "get_time",
+        status: "completed",
+      };
+      if (++calls === 2)
+        return Response.json(
+          { error: { message: "denied", type: "auth" } },
+          { status: 401 },
+        );
+      if (calls > 2) {
+        assert.equal(
+          new Headers(init?.headers).get("authorization"),
+          "Bearer renewed",
+        );
+        assert.equal(req.input.filter((m: any) => m.role === "user").length, 1);
+        assert.equal(
+          req.input.filter((m: any) => m.type === "function_call_output")
+            .length,
+          1,
+        );
+      }
+      const parts =
+        calls === 1
+          ? [
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { ...item, arguments: "", status: "in_progress" },
+              },
+              { type: "response.output_item.done", output_index: 0, item },
+            ]
+          : [
+              {
+                type: "response.output_text.delta",
+                item_id: "msg_1",
+                output_index: 0,
+                content_index: 0,
+                delta: "done",
+              },
+            ];
+      return new Response(
+        [
+          ...parts,
+          {
+            type: "response.completed",
+            response: {
+              id: "resp_1",
+              status: "completed",
+              usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+            },
+          },
+        ]
+          .map((e) => "data: " + JSON.stringify(e) + "\n\n")
+          .join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+    () => clock,
+  );
+  const { engine, app } = await createApi({
+    db,
+    root,
+    owner: "local",
+    connectorToken: "",
+    generate: auth.generate,
+    ready: auth.ready,
+    prepare: auth.prepare,
+    issue: auth.issue,
+  });
+  t.after(() => app.close());
+  const msg = queue();
+  await engine.send(owner, msg);
+  await engine.idle(owner);
+  const store = engine.options.store;
+  const head = () => store.heads.findOne({ _id: owner });
+  assert.equal((await head())?.queue[0]?.submitted, true);
+  assert.match(
+    (await app.inject("/api/assistant")).json().problem,
+    /retrying/i,
+  );
+  await engine.recover();
+  await engine.idle(owner);
+  assert.equal(calls, 2);
+  assert.equal(grants, 1);
+  clock += 16000;
+  await Promise.all([engine.recover(), engine.send(owner, msg)]);
+  await engine.idle(owner);
+  await engine.recover();
+  await engine.idle(owner);
+  const done = (await head())!;
+  assert.equal(done.status, "idle");
+  assert.equal(done.queue.length, 0);
+  const records = await store.load(done);
+  assert.equal(records.filter((r) => r.kind === "result").length, 1);
+  assert.equal(records.flatMap((r) => r.inputs ?? []).length, 1);
+  assert.equal(calls, 3);
+  assert.equal(grants, 2);
+});
+test("permission failure pauses only the affected queue and never replays on scans", async (t) => {
+  let calls = 0;
+  const { engine } = await boot(t, async () => {
+    if (++calls === 1) throw new AccessProblem("Check permissions", true);
+    return answer("done");
+  });
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  await engine.recover();
+  await engine.idle(owner);
+  assert.equal(calls, 1);
+  await engine.send("test:alice", queue());
+  await engine.idle("test:alice");
+  assert.equal(calls, 2);
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  assert.equal(calls, 3);
+});
+test("graceful shutdown during pre-dispatch auth keeps one wake without duplicating input", async (t) => {
+  const wait = latch();
+  const { engine } = await boot(t, async ({ signal }) => {
+    wait.go();
+    await new Promise<void>((resolve) =>
+      signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    throw new AccessProblem("Authorization interrupted before dispatch.");
+  });
+  await engine.send(owner, queue());
+  await wait.wait;
+  await engine.close();
+  const head = await engine.options.store.heads.findOne({ _id: owner });
+  assert.equal(head?.queue[0]?.submitted, true);
+  let calls = 0;
+  const resumed = await boot(t, async ({ prompt }) => {
+    calls++;
+    assert.equal(prompt.filter((m) => m.role === "user").length, 1);
+    return answer("resumed");
+  });
+  await resumed.engine.recover();
+  await resumed.engine.idle(owner);
+  assert.equal(calls, 1);
 });

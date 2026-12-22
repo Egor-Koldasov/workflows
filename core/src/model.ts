@@ -28,15 +28,13 @@ export type Generate = (args: {
   delta?: (chunk: string) => void;
   maxOutputTokens?: number;
 }) => Promise<Generation>;
-export function accessReady(token: string | undefined) {
-  if (!token?.trim()) return false;
-  try {
-    const exp = JSON.parse(
-      Buffer.from(token.split(".")[1], "base64url").toString(),
-    ).exp;
-    return !exp || exp * 1000 > Date.now() + 5000;
-  } catch {
-    return true;
+// A refusal before any output can safely leave input pending for a later step.
+export class AccessProblem extends Error {
+  constructor(
+    message: string,
+    readonly pause = false,
+  ) {
+    super(message);
   }
 }
 
@@ -102,10 +100,14 @@ function http(transport: typeof fetch): typeof fetch {
       if (done) return;
       done = true;
       op.run(() => {
-        const body = streamEvents(chunks.join(""));
+        const refusal = response?.status === 401 || response?.status === 403;
+        const body = refusal
+          ? "[Authentication response omitted]"
+          : streamEvents(chunks.join(""));
         const result = {
           status: response?.status,
-          headers: response ? Object.fromEntries(response.headers) : {},
+          headers:
+            response && !refusal ? Object.fromEntries(response.headers) : {},
           body,
           error:
             error instanceof Error
@@ -126,6 +128,13 @@ function http(transport: typeof fetch): typeof fetch {
     }
     try {
       response = await transport(url, { ...init, redirect: "error" });
+      if (response.status === 401 || response.status === 403) {
+        // Provider error details can echo credentials, including a superseded token.
+        await response.body?.cancel().catch(() => {});
+        throw Object.assign(Error("OpenAI request refused"), {
+          statusCode: response.status,
+        });
+      }
       if (!response.body) {
         finish();
         return response;

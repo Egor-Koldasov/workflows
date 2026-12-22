@@ -4,7 +4,7 @@ A personal TypeScript lab. The main chat runs the [AI SDK engine](core/DESIGN.md
 
 ## Run locally
 
-Use Node 22.22+ and npm. Run `npm ci` from the repository root. Keep your existing ignored root `.env`. For a fresh checkout copy [.env.example](.env.example) to `.env` and supply `ACCESS_TOKEN` for OpenAI Responses with `gpt-6.3-astra`. The server reads it at startup. Refresh expired access and restart the API to release queued input.
+Use Node 22.22+ and npm. Run `npm ci` from the repository root. Keep your existing ignored root `.env`. For a fresh checkout copy [.env.example](.env.example) to `.env` and supply `ACCESS_TOKEN` for OpenAI Responses with `gpt-6.3-astra`. See [OpenAI access](#openai-access) for optional automatic renewal.
 
 The API uses Homelab MongoDB through the SSH tunnel on this Mac. Run `~/.config/vps1-mongo/tunnel start` if needed. It forwards local port 27018 to the VPS loopback port 27017. The API uses `MONGODB_URI` when set, otherwise it reads `~/.config/vps1-mongo/uri`. For a separate local MongoDB explicitly set `MONGODB_URI=mongodb://127.0.0.1:27017`. The default database is `workflows`. Back up both new collections, `agent_sessions` and `agent_entries`. Previous conversation collections stay untouched. The new application starts with fresh chats.
 
@@ -25,6 +25,16 @@ This is a private loopback lab with **no login**. Local clients can always open 
 | `npm test` | Core, server, connector and frontend checks |
 
 Tests start a disposable local `mongod` from PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`. Set `TEST_CUA_DRIVER=1` to check the installed Cua catalog. Run `npm test -w realtime` for the independent voice CLI.
+
+## OpenAI access
+
+The main API accepts `ACCESS_TOKEN` alone. To enable renewal, put the matching Workflows OAuth `CLIENT_ID` and `REFRESH_TOKEN` in the ignored root `.env`. Use one single-line assignment per key. Run one API process and avoid competing manual refreshes. Shell overrides that differ from the file disable automatic writes. The voice CLI and Notification Assistant have separate lifecycles.
+
+The API checks on startup, every 15 seconds, on queue wake and before every model request, including summaries and tool follow-ups. It renews within two minutes of known expiry. Concurrent requests share one grant. The API atomically replaces the file with owner-only permissions, saves any rotated refresh token and uses the new access token immediately. If a write fails, leave the API running while correcting permissions. It keeps the rotation in memory and retries saving it. A process crash before a successful save may require sign-in.
+
+- Temporary renewal failures back off from 15 seconds to five minutes. The worker resumes queued input automatically. A rejected grant requires signing in again and updating the credentials. The API detects changes to file-managed credentials without restarting.
+- A model HTTP 401 before streaming permits one retry with renewed access. A second 401 or a 403 pauses that chat. Correct access and send a follow-up to resume. A partial stream is never replayed. Already completed tools remain in history.
+- Inspect `workflows.auth.renewed`, `workflows.auth.blocked`, `workflows.auth.refused` and correlated `homelab.http.client.request` events in ClickHouse. Grant headers, bodies and provider refusal details are excluded.
 
 ## Talk to GPT-Live on a Mac
 

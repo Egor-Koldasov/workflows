@@ -164,7 +164,15 @@ export class Journal {
       "workflows.db.append",
       { "workflows.entry": entry.kind },
       async () => {
-        const record: RecordEntry = clean({ ...entry, turn, id: randomUUID() });
+        // Already-submitted queue entries only wake a pending provider step.
+        const record: RecordEntry = clean({
+          ...entry,
+          ...(entry.inputs && {
+            inputs: entry.inputs.filter((input) => !input.submitted),
+          }),
+          turn,
+          id: randomUUID(),
+        });
         const data = Buffer.from(JSON.stringify(record));
         const size = 4 * 1024 * 1024;
         const count = Math.ceil(data.length / size);
@@ -178,7 +186,7 @@ export class Journal {
             bytes: data.subarray(index * size, (index + 1) * size),
           })),
         );
-        const ids = record.inputs?.map((i) => i.id) ?? [];
+        const ids = entry.inputs?.map((i) => i.id) ?? [];
         const update = await this.heads.updateOne(
           {
             _id: owner,

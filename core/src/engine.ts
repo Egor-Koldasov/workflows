@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LanguageModelV4ToolResultOutput as Output } from "@ai-sdk/provider";
-import type { Generate, Call, Message } from "./model.ts";
+import {
+  AccessProblem,
+  type Generate,
+  type Call,
+  type Message,
+} from "./model.ts";
 import type { Journal, RecordEntry, Input, Head } from "./journal.ts";
 import {
   budgetUsed,
@@ -20,6 +25,8 @@ type Options = {
   root: string;
   generate: Generate;
   ready: () => boolean;
+  prepare?: () => Promise<void>;
+  issue?: () => string;
   devices: (owner: string) => Device[];
   notify: (owner: string) => void;
   budget?: number;
@@ -49,13 +56,12 @@ export class Engine {
   private jobs = new Map<string, Promise<void>>();
   private live = new Map<string, Active>();
   private closing = false;
-  private refused = false;
   constructor(readonly options: Options) {}
   current(owner: string) {
     return this.live.get(owner);
   }
   ready() {
-    return !this.refused && this.options.ready();
+    return this.options.ready();
   }
   async send(owner: string, input: Input) {
     await this.options.store.enqueue(owner, input);
@@ -66,7 +72,7 @@ export class Engine {
     for (const owner of await this.options.store.pending()) this.wake(owner);
   }
   private wake(owner: string) {
-    if (this.closing || !this.ready() || this.jobs.has(owner)) return;
+    if (this.closing || this.jobs.has(owner)) return;
     const job = this.drain(owner)
       .catch(() => {
         event("workflows.worker.failed", "Worker failed", { owner });
@@ -108,6 +114,8 @@ export class Engine {
   }
   private async drain(owner: string) {
     const { store } = this.options;
+    await this.options.prepare?.();
+    if (!this.ready()) this.options.notify(owner);
     while (!this.closing && this.ready()) {
       const turn = randomUUID();
       const head = await store.claim(owner, turn);
@@ -140,6 +148,7 @@ export class Engine {
       problem: string | undefined,
       restore: Input[] = [],
       submitting: Input[] = [];
+    let continuation: Input | undefined;
     let records: RecordEntry[] = [],
       paused = false;
     const append = async (entry: Omit<RecordEntry, "turn" | "id">) => {
@@ -262,6 +271,7 @@ export class Engine {
         }
         signal.throwIfAborted();
         retried = false;
+        continuation = submitting.at(-1) ?? continuation;
         submitting = [];
         state.draft = "";
         const calls = answer.calls;
@@ -297,12 +307,15 @@ export class Engine {
         !records.some((r) => r.turn === turn && r.kind === "input")
       )
         paused = true;
-      if (code === 401 || code === 403) {
-        this.refused = true;
-        restore = submitting;
-        paused = false;
-        problem =
-          "Model authorization refused. Refresh Workflows access and restart.";
+      if ((!signal.aborted || this.closing) && error instanceof AccessProblem) {
+        // Restore the wake-up after a completed tool without replaying it.
+        restore = submitting.length
+          ? submitting
+          : continuation
+            ? [continuation]
+            : [];
+        paused = error.pause;
+        problem = error.message;
       } else if (!signal.aborted) {
         problem = /context limit|compaction|context_length_exceeded/i.test(
           String(error),
