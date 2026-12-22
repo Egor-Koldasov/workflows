@@ -75,12 +75,8 @@ async function assertWire(catalog: Catalog | undefined) {
       );
     },
   });
-  const { apiProvider } = deviceTools(devices, p);
-  const legacy = [
-    "computer_use",
-    "list_devices",
-    ...(catalog?.tools.map((t) => t.name) ?? []),
-  ].map((name) => ({
+
+  const legacy = ["computer_use", "list_devices"].map((name) => ({
     name,
     description: "legacy definition",
     parameters: { type: "object" },
@@ -95,13 +91,30 @@ async function assertWire(catalog: Catalog | undefined) {
       user: { messages: [] },
     });
     const before = JSON.stringify(prefix);
-    await apiProvider.executeLlmRequest(prefix, []);
+    const { apiProvider } = deviceTools(devices.target(), p, undefined, prefix);
+    const postfix = apiProvider.storageAdapter.buildApiItemsFromAssembledInput({
+      system: {
+        type: LlmLoop.InputPrefixType.Continuation,
+        systemPromptUpdates: [],
+        addedToolDefinitions: [],
+        toolResults: [],
+      },
+      user: { messages: [] },
+    });
+    await apiProvider.executeLlmRequest(prefix, postfix);
+    assert.deepEqual(
+      body!.input.slice(0, prefix.length),
+      prefix.map((i) => i.providerApiData),
+    );
+
     assert.equal(JSON.stringify(prefix), before);
     const tools = body!.input.flatMap((i) => i.tools ?? []) as {
       name: string;
     }[];
     assert.deepEqual(
-      tools.filter((t) => t.name !== "get-time"),
+      tools.filter(
+        (t) => t.name !== "get-time" && !old.some((o) => o.name === t.name),
+      ),
       (catalog?.tools ?? []).map(({ name, description, inputSchema }) => ({
         type: "function",
         name,
@@ -115,6 +128,12 @@ async function assertWire(catalog: Catalog | undefined) {
       (i) => i.content?.map((part) => part.text) ?? [],
     );
     assert.ok(messages.includes("Keep this"));
+    if (!catalog) {
+      const offline = messages.filter((m) =>
+        m?.includes("Cua connection: offline"),
+      );
+      assert.equal(offline.length, old.length ? 1 : 0);
+    }
     if (catalog?.instructions)
       assert.equal(
         messages.filter((m) => m === catalog.instructions).length,
@@ -188,7 +207,7 @@ test("native calls preserve exact arguments and per-call text, structured, error
     sent = [...p, ...q];
     return {} as Awaited<ReturnType<typeof provider.executeLlmRequest>>;
   };
-  const { apiProvider, tools } = deviceTools(devices, provider);
+  const { apiProvider, tools } = deviceTools(devices.target(), provider);
   const args = [
     { app: "  MiXeD  ", nested: null },
     { session: "my session", steps: [{ args: { x: 0, flag: false } }] },
@@ -234,58 +253,83 @@ test("native calls preserve exact arguments and per-call text, structured, error
   assert.match(image, /width/);
   await apiProvider.executeLlmRequest(items, []);
   assert.match(JSON.stringify(sent), /Fixture refusal.*Fixture content/);
-  assert.doesNotMatch(JSON.stringify(sent), /AQID|input_image/);
-  const nextTurn = deviceTools(devices, provider);
+  assert.deepEqual(sent, items);
+  const nextTurn = deviceTools(devices.target(), provider, undefined, items);
   await nextTurn.apiProvider.executeLlmRequest(items, []);
-  assert.doesNotMatch(
-    JSON.stringify([items, sent]),
-    /AQID|Fixture content|Fixture refusal/,
-  );
+  assert.deepEqual(sent, items);
+  assert.match(JSON.stringify(sent), /AQID/);
 });
 
-test("only bounded recent text survives on later steps, with truncation visible", async () => {
+test("same-device reconnect appends changed instructions once and leaves saved schemas and legacy receipts intact", async () => {
   const devices = new Devices(randomUUID());
-  let count = 0;
+  let catalog: Catalog = example;
   devices.target = () => ({
-    id: "test",
-    catalog: example,
-    call: async () => ({
-      content: [
-        { type: "text", text: "State-" + ++count + "x".repeat(5000) + "Tail" },
-      ],
-    }),
+    id: "fixture",
+    catalog,
+    call: async () => {
+      throw Error("Unexpected dispatch");
+    },
   });
   const provider = new OpenaiAdapter();
-  let prior = "",
-    fresh = "";
-  provider.executeLlmRequest = async (p, q) => {
-    prior = JSON.stringify(p);
-    fresh = JSON.stringify(q);
-    return {} as Awaited<ReturnType<typeof provider.executeLlmRequest>>;
-  };
-  const { tools, apiProvider } = deviceTools(devices, provider);
-  const history: Parameters<typeof provider.executeLlmRequest>[0] = [];
-  await apiProvider.executeLlmRequest([], []);
-  for (let i = 1; i <= 8; i++) {
-    const output = await tools[0][1].execute({});
-    const input = apiProvider.storageAdapter.buildApiItemsFromAssembledInput({
+  const history: Parameters<typeof provider.executeLlmRequest>[0] =
+    provider.storageAdapter.buildApiItemsFromAssembledInput({
+      system: {
+        type: LlmLoop.InputPrefixType.Continuation,
+        systemPromptUpdates: [],
+        addedToolDefinitions: [
+          { name: "computer_use", parameters: { type: "object" } },
+        ],
+        toolResults: [
+          {
+            callId: "legacy",
+            output: { observation: "historical", isError: false },
+          },
+        ],
+      },
+      user: { messages: [] },
+    });
+  const receipt = JSON.stringify(history[1]);
+  const turn = (online = true) => {
+    const { apiProvider, tools } = deviceTools(
+      online ? devices.target() : undefined,
+      provider,
+      undefined,
+      history,
+    );
+    const suffix = apiProvider.storageAdapter.buildApiItemsFromAssembledInput({
       system: {
         type: LlmLoop.InputPrefixType.Continuation,
         addedToolDefinitions: [],
         systemPromptUpdates: [],
-        toolResults: [{ output, callId: "call" + i }],
+        toolResults: [],
       },
       user: { messages: [] },
     });
-    await apiProvider.executeLlmRequest(history, input);
-    assert.ok(fresh.includes("State-" + i + "x".repeat(5000) + "Tail"));
-    history.push(...input);
-  }
-  assert.deepEqual(
-    prior.match(/State-\d/g),
-    [2, 3, 4, 5, 6, 7].map((i) => "State-" + i),
-  );
-  assert.match(prior, /Earlier result truncated/);
-  assert.doesNotMatch(prior, /Tail/);
-  assert.doesNotMatch(JSON.stringify(history), /State-/);
+    history.push(...suffix);
+    return { suffix, apiProvider, tools };
+  };
+  assert.match(JSON.stringify(turn(false).suffix), /Cua connection: offline/);
+  assert.deepEqual(turn(false).suffix, []);
+  const initial = JSON.stringify(turn().suffix);
+  assert.match(initial, /Verify navigation/);
+  assert.match(initial, /Driver initialization fixture/);
+  const original = JSON.stringify(history);
+  const length = history.length;
+  assert.deepEqual(turn().suffix, []);
+  catalog = { ...example, instructions: "Changed instructions." };
+  const update = turn().suffix;
+  assert.equal(update.length, 1);
+  assert.match(JSON.stringify(update), /Changed instructions/);
+  assert.deepEqual(turn().suffix, []);
+  catalog = {
+    tools: [{ ...example.tools[0], inputSchema: { type: "object" } }],
+  };
+  const { suffix, tools, apiProvider } = turn();
+  assert.doesNotMatch(JSON.stringify(suffix), /additional_tools/);
+  assert.deepEqual(turn().suffix, []);
+  provider.executeLlmRequest = async () => ({ output: [] }) as never;
+  await apiProvider.executeLlmRequest(history, []);
+  assert.match(JSON.stringify(await tools[0][1].execute({})), /unavailable/);
+  assert.equal(JSON.stringify(history.slice(0, length)), original);
+  assert.equal(JSON.stringify(history[1]), receipt);
 });

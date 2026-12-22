@@ -26,6 +26,9 @@ function itemLabel(data: unknown) {
 
 // Tokenize only the pretty-printed JSON. React renders every value as text.
 function highlight(json: string) {
+  // A multi-megabyte base64 string can exhaust the regexp engine's stack.
+  // Keep the complete JSON selectable and copyable without tokenizing it.
+  if (json.length > 128 * 1024) return json;
   const parts = json.split(
     /("(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/g,
   );

@@ -16,7 +16,8 @@ import type {
 } from "../../core/src/providers/OpenaiAdapter.ts";
 import type { Entry, SendMessage, Thread } from "./contract.ts";
 import type { Devices } from "./devices.ts";
-import { deviceTools } from "./deviceTools.ts";
+import { History } from "./history.ts";
+import { deviceCatalog, deviceTools } from "./deviceTools.ts";
 
 type Provider = Pick<OpenaiAdapter, "storageAdapter" | "executeLlmRequest">;
 
@@ -41,6 +42,10 @@ export class Assistant {
     readonly devices?: Devices,
     private readonly authReady: () => boolean = () => true,
   ) {}
+
+  private history() {
+    return new History(this.store.threads.db, this.userId);
+  }
 
   // Keep status, job sets and cancellation handles per identity. Only the
   // root assistant owns test users. Provider and device connections are shared.
@@ -88,7 +93,7 @@ export class Assistant {
   // The core's leaseMainThread maps each user to the same key for life.
   async read(technical = false): Promise<Thread> {
     const row = await this.store.threads.findOne({ _id: this.userId });
-    const items = row?.items ?? [];
+    const items = await this.history().load(row?.items ?? [], technical);
     const queue = row?.queue ?? [];
     // Before the first response, show the model configured by OpenaiAdapter.
     let model = "gpt-6.3-astra";
@@ -118,7 +123,14 @@ export class Assistant {
         }
         case Content.LlmChatItemType.ToolCallResult: {
           const call = calls.get(part.callId);
-          if (call) call.output = String(part.output);
+          if (call)
+            call.output = Array.isArray(part.output)
+              ? part.output
+                  .map((p) =>
+                    p.type === "input_text" ? p.text : "[Image in JSON view]",
+                  )
+                  .join("\n")
+              : String(part.output);
           break;
         }
       }
@@ -157,7 +169,10 @@ export class Assistant {
         model,
         tools: [
           ...LlmLoop.baseTools().map(([definition]) => definition.name),
-          ...(this.devices?.target()?.catalog.tools.map((t) => t.name) ?? []),
+          ...deviceCatalog(
+            this.devices?.target(),
+            items as Content.LlmProviderApiItem<OpenaiResponsesApiItem>[],
+          ).definitions.map((t) => t.name),
         ],
       },
       ...(technical && { raw: { items, queue } }),
@@ -194,7 +209,7 @@ export class Assistant {
     const job = this.drain()
       .catch(() => {
         this.problem =
-          "Assistant worker failed. Check the API. Unprocessed messages remain queued.";
+          "Assistant worker failed. Check the API and MongoDB storage limits. Unprocessed messages remain queued.";
         console.error("Assistant turn failed");
       })
       .finally(() => this.jobs.delete(job));
@@ -207,20 +222,25 @@ export class Assistant {
       const failed = new Error("Model request failed");
       let status: number | undefined;
       const turn = { id: randomUUID(), controller };
-      this.active = turn;
       this.problem = undefined;
       this.stopped = false;
       try {
+        // A different Mac may connect during a long GridFS read. Bind the
+        // session before the first await, even if no device is available.
+        const target = this.devices?.target();
+        const contentStorage = await this.history().forTurn(
+          storage.contentStorage,
+        );
+        // Only expose Stop once the queued input is ready to start.
+        this.active = turn;
         const device = deviceTools(
-          this.devices,
+          target,
           this.provider,
           controller.signal,
-          await storage.contentStorage.getApiItems<OpenaiResponsesApiItem>(
-            this.userId,
-          ),
+          await contentStorage.getApiItems<OpenaiResponsesApiItem>(this.userId),
         );
         const { signal } = controller;
-        const { statusStorage, contentStorage } = storage;
+        const { statusStorage } = storage;
         const apiProvider: Provider = {
           storageAdapter: device.apiProvider.storageAdapter,
           executeLlmRequest: async (prefix, input) => {
@@ -263,6 +283,17 @@ export class Assistant {
             } catch (error) {
               const code = (error as { status?: number })?.status;
               if (typeof code === "number") status = code;
+              if (
+                (error as { code?: string })?.code ===
+                  "context_length_exceeded" ||
+                (error instanceof Error &&
+                  /context (window|length)|context_length_exceeded/i.test(
+                    error.message,
+                  ))
+              ) {
+                this.problem =
+                  "Model context limit reached. History is intact. Automatic compaction is not available.";
+              }
               if (code === 401 || code === 403) {
                 this.authRejected = true;
                 this.problem =

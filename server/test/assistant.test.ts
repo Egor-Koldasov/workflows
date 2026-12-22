@@ -9,6 +9,7 @@ import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { testMongo } from "./mongo.ts";
 import { connectDevice } from "../../connector/src/client.ts";
 import { Devices } from "../src/devices.ts";
+import { History } from "../src/history.ts";
 import { Assistant } from "../src/assistant.ts";
 import { createApi } from "../src/http.ts";
 import { createEvents } from "../src/events.ts";
@@ -307,7 +308,7 @@ function fakeDevice(
   return dispatch;
 }
 
-test("a turn can verify navigation against prior text without replaying screenshots or saving observations", async (t) => {
+test("an existing chat gains device tools and persists exact observations across turns", async (t) => {
   provider.executeLlmRequest = async () => reply("Hello");
   await send("Hi");
   await assistant.stop();
@@ -407,24 +408,21 @@ test("a turn can verify navigation against prior text without replaying screensh
   assert.match(requests[1], /input_image/);
   assert.match(requests[1], /structuredContent/);
   assert.match(requests[2], /effect: unverifiable/);
-  assert.ok(!requests[2].includes(before));
+  assert.ok(requests[2].includes(before));
   assert.match(
     requests[3],
     /FirstFixture.*effect: unverifiable.*SecondFixture/,
   );
-  assert.ok(!requests[3].includes(before));
+  assert.ok(requests[3].includes(before));
   assert.ok(requests[3].includes(after));
   await enabled.send({ id: randomUUID(), text: "Thanks" });
   await enabled.stop();
   const thread = await enabled.read(true);
   assert.equal(thread.status, "idle");
   assert.equal(requests.length, 5);
-  for (const data of [requests[4], JSON.stringify(thread)]) {
-    assert.doesNotMatch(
-      data,
-      /FirstFixture|SecondFixture|effect: unverifiable|AXButton Alpha/,
-    );
-    assert.ok(!data.includes(before) && !data.includes(after));
+  for (const data of [requests[4], JSON.stringify(thread.raw)]) {
+    assert.match(data, /FirstFixture.*effect: unverifiable.*SecondFixture/);
+    assert.ok(data.includes(before) && data.includes(after));
   }
   assert.deepEqual(thread.setup.tools, [
     "get-time",
@@ -436,7 +434,7 @@ test("a turn can verify navigation against prior text without replaying screensh
       (item) =>
         (item.providerApiData as { type: string }).type === "additional_tools",
     ).length,
-    1,
+    3,
   );
 });
 
@@ -1022,3 +1020,255 @@ test(
     assert.deepEqual([a.length, a2.length], counts);
   },
 );
+
+test("wire inputs stay append-only through eight observations, restart, disconnect and reconnect", async (t) => {
+  const devices = new Devices(randomUUID());
+  const local = new OpenaiAdapter();
+  const frames: {
+    input: Array<{ type: string; output?: unknown; call_id?: string }>;
+  }[] = [];
+  const tail = "末尾 ✓";
+  const long = "長".repeat(8500) + tail;
+  const image = Buffer.from("Synthetic image").toString("base64");
+  let calls = 0;
+  fakeDevice(t, devices, async () => {
+    calls++;
+    if (calls === 8) return { error: "Synthetic disconnect" };
+    return {
+      content: [
+        { type: "text", text: long + calls },
+        { type: "image", mimeType: "image/png", data: image },
+      ],
+      structuredContent: { step: calls },
+      isError: calls === 7,
+    };
+  });
+  local.client = local.client.withOptions({
+    maxRetries: 0,
+    fetch: async (_, opts) => {
+      frames.push(JSON.parse(String(opts?.body)));
+      const n = frames.length;
+      const response =
+        n <= 8
+          ? {
+              model: "stub",
+              output: [
+                {
+                  type: "function_call",
+                  id: "fc_" + n,
+                  name: "list_windows",
+                  arguments: "{}",
+                  call_id: "call" + n,
+                },
+              ],
+            }
+          : reply("done");
+      return new Response(
+        "data: " +
+          JSON.stringify({ type: "response.completed", response }) +
+          "\n\n",
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  });
+  const run = async (connected: boolean) => {
+    const worker = new Assistant(
+      new MongoLoopStorage(db),
+      local,
+      userId,
+      connected ? devices : undefined,
+    );
+    await worker.send({ id: randomUUID(), text: "Step " + frames.length });
+    await worker.stop();
+    assert.equal((await worker.read()).status, "idle");
+    return worker;
+  };
+  await run(true);
+  await run(true);
+  await run(false);
+  const restarted = await run(true);
+  assert.equal(calls, 8);
+  assert.equal(frames.length, 12);
+  for (let i = 1; i < frames.length; i++) {
+    const prev = frames[i - 1].input,
+      next = frames[i].input;
+    assert.ok(next.length > prev.length);
+    assert.ok(
+      JSON.stringify(next.slice(0, prev.length)) === JSON.stringify(prev),
+      "prefix changed at request " + (i + 1),
+    );
+  }
+  const last = frames.at(-1)!.input;
+  const outputs = last.filter((i) => i.type === "function_call_output");
+  assert.equal(outputs.length, 8);
+  assert.equal(last.filter((i) => i.type === "additional_tools").length, 2);
+  for (let i = 1; i <= 7; i++) {
+    assert.equal(outputs[i - 1].call_id, "call" + i);
+    assert.deepEqual(outputs[i - 1].output, [
+      ...(i === 7
+        ? [
+            {
+              type: "input_text",
+              text: "MCP tool returned an error (isError=true).",
+            },
+          ]
+        : []),
+      { type: "input_text", text: long + i },
+      {
+        type: "input_image",
+        image_url: "data:image/png;base64," + image,
+        detail: "high",
+      },
+      {
+        type: "input_text",
+        text: JSON.stringify({ structuredContent: { step: i } }),
+      },
+    ]);
+  }
+  assert.equal(
+    outputs[7].output,
+    JSON.stringify({ error: "Synthetic disconnect" }),
+  );
+  const app = createApi(restarted);
+  t.after(() => app.close());
+  const technical = await app.inject("/api/assistant?view=technical");
+  const raw = technical
+    .json()
+    .raw.items.map((i: { providerApiData: unknown }) => i.providerApiData);
+  assert.deepEqual(
+    raw.filter((d: { type: string }) => d.type === "function_call_output"),
+    outputs,
+  );
+  assert.doesNotMatch(technical.body, /stored_result|Earlier result truncated/);
+});
+
+test("a result larger than a MongoDB document survives restart, and missing chunks fail closed", async (t) => {
+  const devices = new Devices(randomUUID());
+  const image = "A".repeat(17 * 1024 * 1024);
+  const dispatch = fakeDevice(t, devices, async () => ({
+    content: [{ type: "image", mimeType: "image/png", data: image }],
+  }));
+  let requests = 0;
+  const local = new OpenaiAdapter();
+  local.executeLlmRequest = async (prefix, postfix) => {
+    if (++requests === 1)
+      return {
+        model: "stub",
+        output: [
+          {
+            type: "function_call",
+            id: "fc_large",
+            arguments: "{}",
+            call_id: "large",
+            name: "list_windows",
+          },
+        ],
+      } as Response;
+    const result = [...prefix, ...postfix]
+      .map((i) => i.providerApiData)
+      .find((d) => d.type === "function_call_output");
+    assert.ok(JSON.stringify(result).includes(image));
+    return reply("ok");
+  };
+  const first = new Assistant(store, local, userId, devices);
+  await first.send({ id: randomUUID(), text: "first" });
+  await first.stop();
+  assert.equal((await first.read()).status, "idle");
+  const second = new Assistant(
+    new MongoLoopStorage(db),
+    local,
+    userId,
+    devices,
+  );
+  await second.send({ id: randomUUID(), text: "resume" });
+  await second.stop();
+  assert.equal((await second.read()).status, "idle");
+  assert.ok(JSON.stringify((await second.read(true)).raw).includes(image));
+  assert.equal(requests, 3);
+  const file = await db
+    .collection("threadResults.files")
+    .findOne({ length: { $gt: 16 * 1024 * 1024 } });
+  assert.ok(file);
+  await db
+    .collection("threadResults.chunks")
+    .deleteOne({ files_id: file._id, n: 0 });
+  await assert.rejects(second.read(true));
+  t.mock.method(console, "error", () => {});
+  await second.send({ id: randomUUID(), text: "queued" });
+  await second.stop();
+  assert.equal(requests, 3);
+  assert.equal(dispatch.mock.callCount(), 1);
+  const state = await second.read();
+  assert.equal(state.status, "failed");
+  assert.ok(state.entries.some((e) => e.role === "user" && e.queued));
+});
+
+test("context exhaustion is visible and never resets or retries the prefix", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let requests = 0;
+  provider.executeLlmRequest = async () => {
+    requests++;
+    throw Object.assign(Error("context limit"), {
+      status: 400,
+      code: "context_length_exceeded",
+    });
+  };
+  await send("keep this");
+  await assistant.stop();
+  const state = await assistant.read(true);
+  assert.match(state.problem ?? "", /context limit/);
+  assert.equal(requests, 1);
+  assert.match(JSON.stringify(state.raw), /keep this/);
+});
+
+test("a reconnect while loading history cannot redirect work to a different Mac", async (t) => {
+  const devices = new Devices(randomUUID());
+  let connected = "first";
+  const dispatched: string[] = [];
+  devices.target = () => {
+    const id = connected;
+    return {
+      id,
+      catalog: {
+        tools: [{ name: "list_windows", inputSchema: { type: "object" } }],
+      },
+      call: async () => {
+        dispatched.push(id);
+        return { error: "Session ended" };
+      },
+    };
+  };
+  const original = History.prototype.forTurn;
+  t.mock.method(
+    History.prototype,
+    "forTurn",
+    async function (this: History, storage: Parameters<History["forTurn"]>[0]) {
+      connected = "second";
+      return original.call(this, storage);
+    },
+  );
+  const local = new OpenaiAdapter();
+  let calls = 0;
+  local.executeLlmRequest = async () =>
+    ++calls === 1
+      ? ({
+          model: "stub",
+          output: [
+            {
+              type: "function_call",
+              id: randomUUID(),
+              name: "list_windows",
+              arguments: "{}",
+              call_id: "test",
+            },
+          ],
+        } as Response)
+      : reply("Stopped");
+  const worker = new Assistant(store, local, userId, devices);
+  await worker.send({ id: randomUUID(), text: "test" });
+  await worker.stop();
+  assert.deepEqual(dispatched, ["first"]);
+  const state = await worker.read(true);
+  assert.match(JSON.stringify(state.raw), /Cua connection: first/);
+  assert.doesNotMatch(JSON.stringify(state.raw), /Cua connection: second/);
+});

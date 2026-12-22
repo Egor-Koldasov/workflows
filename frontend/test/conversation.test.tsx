@@ -56,3 +56,8 @@ test("fenced tables and raw messages stay literal, and assistant HTML stays disa
   assert.doesNotMatch(raw, /<table/);
   assert.ok(raw.includes("|---|---|"));
 });
+
+test("large screenshot data URLs remain complete in the technical view", () => {
+  const url = "data:image/png;base64," + "A".repeat(5 * 1024 * 1024) + "END";
+  assert.ok(render(url, true).includes(url));
+});

@@ -6,7 +6,7 @@ A TypeScript lab for building AI agents and experimenting with different clients
 
 Use Node 22.22+ and npm. Run `npm ci` from the repository root. Keep your existing root `.env`. For a fresh checkout, copy [.env.example](.env.example) to `.env` and supply an access token accepted by the core OpenAI adapter for `gpt-6.3-astra`.
 
-Start MongoDB locally or set `MONGODB_URI` to a reachable instance. `MONGODB_DB` selects the database and defaults to `workflows`. The app uses the `threads` collection. Choose a dedicated database for experiments.
+Start MongoDB locally or set `MONGODB_URI` to a reachable instance. `MONGODB_DB` selects the database and defaults to `workflows`. The app uses `threads` and the GridFS collections `threadResults.files` and `threadResults.chunks`. Keep all three together when backing up or restoring. Choose a dedicated database for experiments.
 
 Each user has one personal assistant. Both local services read `ASSISTANT_USER_ID` from the environment. It defaults to `egor`, matching the CLI. This is a local development identity. There is no login or user selector.
 
@@ -107,7 +107,11 @@ The model receives the connected driver’s complete native MCP catalog and init
 
 A single connected Mac is selected automatically. To select a specific Mac, set `CUA_DEVICE_ID` on the API to its exact `DEVICE_ID` and restart the API. Without a selection, multiple connected Macs leave device tools unavailable. A turn stays bound to one connection even if another Mac connects or replaces it.
 
-The [server](server/src/deviceTools.ts) supplies current tool definitions even for older chats. The next model request gets the full tool result including supported images. Later steps in that turn can compare text from up to six recent results, capped at 4,096 characters each with truncation marked. Screenshots never repeat. These observations stay out of saved history, which still includes action arguments (including typed text), metadata, errors and model replies. Avoid sensitive content. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
+The [server](server/src/deviceTools.ts) appends Cua definitions and instructions when needed, then keeps the existing model input intact. Every later request includes prior results, even after a restart. **Screenshots, accessibility text, scripts, tool inputs and results can contain private information.** They are stored in MongoDB, visible in JSON and sent back to the model. Keep sensitive material out of scope. Old receipt-only entries remain as recorded. Their original contents cannot be recovered.
+
+[History storage](server/src/history.ts) writes tool results of 8 KiB or more to GridFS before appending their location under the thread lease. The server restores the full result for model calls and JSON. Chat points to JSON for large results. A failed upload or missing result blocks the turn. A crash between upload and append can leave unreferenced files. The thread index, messages, queue and small items still share MongoDB's 16 MiB document limit.
+
+The main chat has no automatic context compaction. Model input costs, storage, JSON view size and load time grow with history. Exceeding the provider context or storage limit can stop further turns. Workflows does not silently shorten history. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
 
 ## Send a correction or stop a task
 
