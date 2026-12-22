@@ -6,6 +6,9 @@ const message = z.strictObject({
   id: z.uuid(),
   text: z.string().trim().min(1).max(16000),
 });
+const webRtcSessionBody = z.strictObject({
+  sdp: z.string().min(1),
+});
 
 export function createApi(assistant: Assistant) {
   const api = Fastify({ bodyLimit: 128 * 1024 });
@@ -41,6 +44,13 @@ export function createApi(assistant: Assistant) {
     }
     await assistant.send(body.data);
     return reply.code(202).send({ id: body.data.id });
+  });
+
+  api.post("/api/webrtc-session", async (request, reply) => {
+    const body = webRtcSessionBody.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: body.error.message });
+    }
   });
 
   api.addHook("onClose", () => assistant.stop());

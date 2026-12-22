@@ -15,6 +15,7 @@ import { Conversation, ToolCall } from "./Conversation.tsx";
 import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
+import { TmpLiveView } from "./TmpLiveView.tsx";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1 } },
@@ -67,6 +68,9 @@ function App() {
   }
   return (
     <div className="app">
+      <div style={{ position: "fixed" }}>
+        <TmpLiveView />
+      </div>
       <main>
         <header>
           <Brand />
