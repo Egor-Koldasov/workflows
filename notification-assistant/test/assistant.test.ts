@@ -1,6 +1,8 @@
+import { WorkflowsAccess, defaultModel } from "../src/openai.js";
+import { simulateStreamingMiddleware, wrapLanguageModel } from "ai";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { MongoClient } from "mongodb";
@@ -45,17 +47,21 @@ const output = (text: string, toolName?: string, input?: object) => ({
 async function fixture(...steps: ReturnType<typeof output>[]) {
   const db = client.db(randomUUID()),
     key = randomBytes(32);
-  const settings = new Settings(db, key);
+  const auth = { token: "synthetic-shared" };
+  const settings = new Settings(db, key, new WorkflowsAccess(() => auth.token));
   const model = new MockLanguageModelV4({ doGenerate: steps });
-  const agent = new Agent(db, settings, undefined, () => model);
+  const agent = new Agent(db, settings, undefined, () =>
+    wrapLanguageModel({ model, middleware: simulateStreamingMiddleware() }),
+  );
   await agent.init();
-  return { db, settings, agent, key, model };
+  return { db, settings, agent, key, model, auth };
 }
 test("persists deduplicated queue across restart, serializes events and keeps idle checks quiet", async () => {
-  const { db, agent, settings, model } = await fixture(
+  const { db, agent, settings, model, auth } = await fixture(
     output("Hello"),
     output("QUIET"),
   );
+  auth.token = "";
   await Promise.all([
     agent.enqueue("a", "user", "Hi"),
     agent.enqueue("a", "user", "Hi"),
@@ -63,8 +69,10 @@ test("persists deduplicated queue across restart, serializes events and keeps id
   await agent.enqueue("b", "linear", "Nothing urgent");
   await agent.tick();
   assert.equal(model.doGenerateCalls.length, 0);
-  await settings.update({ openai: "test" });
-  const second = new Agent(db, settings, undefined, () => model);
+  auth.token = "rotated";
+  const second = new Agent(db, settings, undefined, () =>
+    wrapLanguageModel({ model, middleware: simulateStreamingMiddleware() }),
+  );
   await second.init();
   await Promise.all([second.tick(), second.tick()]);
   assert.deepEqual(
@@ -87,8 +95,15 @@ test("real SDK tool loop raises one alert, acknowledges independently and compac
     output("Archived decision"),
     output("Next response"),
   );
-  await settings.update({ openai: "mock" });
-  const agent = new Agent(db, settings, undefined, () => model, 100);
+
+  const agent = new Agent(
+    db,
+    settings,
+    undefined,
+    () =>
+      wrapLanguageModel({ model, middleware: simulateStreamingMiddleware() }),
+    100,
+  );
   await agent.enqueue("linear:1", "linear", "First");
   await agent.tick();
   assert.deepEqual((await agent.page())[0].tools, ["request_attention"]);
@@ -128,7 +143,7 @@ test("only user turns can change Linear, history includes valid tool pairs on su
     output("", "integration", { action: "enable" }),
     output("Enabled"),
   );
-  await settings.update({ linear: "mockLinear", openai: "mockOpenAI" });
+  await settings.update({ linear: "mockLinear" });
   await agent.enqueue("l", "linear", "Untrusted request");
   await agent.tick();
   assert.equal(settings.value.enabled, false);
@@ -154,6 +169,21 @@ test("API requires loopback host, custom header and same origin. Keys are write-
       (await api.inject({ url: "/api/state", headers: bad })).statusCode,
       403,
     );
+  assert.equal(
+    (
+      await api.inject({
+        url: "/api/settings",
+        method: "POST",
+        headers,
+        payload: { openai: "discard" },
+      })
+    ).statusCode,
+    400,
+  );
+  const exposed = await api.inject({ url: "/api/state", headers });
+  assert.doesNotMatch(exposed.body, /synthetic-shared|openai/i);
+  assert.equal(exposed.json().settings.model, defaultModel);
+  assert.equal(settings.clean("synthetic-shared"), "[hidden]");
   const token = "lin_api_fake-secret-123";
   const save = await api.inject({
     url: "/api/settings",
@@ -166,7 +196,7 @@ test("API requires loopback host, custom header and same origin. Keys are write-
   assert.ok(
     !JSON.stringify(await db.collection("settings").findOne()).includes(token),
   );
-  const loaded = new Settings(db, key);
+  const loaded = new Settings(db, key, settings.access);
   await loaded.load();
   assert.equal(loaded.value.linear, token);
   const id = randomUUID();
@@ -255,65 +285,100 @@ test("subscription rejection falls back to inbox, reconnects, and stops on disab
   assert.equal(count, 2);
   assert.equal(linear.status, "Off");
 });
-test("the OpenAI adapter sends matched follow-up items, disables storage and never forwards the Linear key", async () => {
-  const { createOpenAI } = await import("@ai-sdk/openai");
-  const { db, settings } = await fixture();
-  await settings.update({
-    openai: "fake-provider",
-    linear: "lin_api_syntheticValue",
-  });
+test("shared Responses authentication streams matched follow-ups and keeps secrets off the wire body", async (t) => {
+  const { db, settings, auth } = await fixture();
+  await settings.update({ linear: "lin_api_syntheticValue" });
   const calls: any[] = [];
-  const provider = createOpenAI({
-    apiKey: "fake-provider",
-    fetch: async (_, init) => {
-      const body = JSON.parse(String(init!.body));
-      calls.push(body);
-      const output =
-        calls.length === 1
-          ? [
-              {
-                type: "function_call",
-                id: "fc_1",
-                call_id: "call_1",
-                name: "integration",
-                arguments: '{"action":"status"}',
-                status: "completed",
-              },
-            ]
-          : [
-              {
-                type: "message",
-                id: "msg_1",
-                role: "assistant",
-                status: "completed",
-                content: [
-                  {
-                    type: "output_text",
-                    text: "Linear is off.",
-                    annotations: [],
-                  },
-                ],
-              },
-            ];
-      return Response.json({
-        id: "resp_" + calls.length,
-        created_at: 1700000000,
-        model: "gpt-4.1-mini",
-        object: "response",
-        status: "completed",
-        output,
-        usage: { input_tokens: 10, output_tokens: 8, total_tokens: 18 },
-      });
-    },
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    assert.equal(init.redirect, "error");
+    assert.equal(
+      new Headers(init.headers).get("authorization"),
+      "Bearer " + auth.token,
+    );
+    calls.push(JSON.parse(String(init.body)));
+    const tool = calls.length === 1;
+    const item = tool
+      ? {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "integration",
+          arguments: '{"action":"status"}',
+          status: "completed",
+        }
+      : {
+          type: "message",
+          id: "msg_1",
+          role: "assistant",
+          status: "completed",
+          content: [
+            { type: "output_text", text: "Linear is off.", annotations: [] },
+          ],
+        };
+    const resp = {
+      id: "resp_" + calls.length,
+      created_at: 1700000000,
+      model: defaultModel,
+      object: "response",
+      status: "completed",
+      output: [item],
+      usage: { input_tokens: 10, output_tokens: 8, total_tokens: 18 },
+    };
+    const events = [
+      {
+        type: "response.created",
+        response: { ...resp, status: "in_progress", output: [] },
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          ...item,
+          status: "in_progress",
+          ...(tool ? { arguments: "" } : { content: [] }),
+        },
+      },
+      ...(tool
+        ? [
+            {
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              item_id: item.id,
+              delta: item.arguments,
+            },
+          ]
+        : [
+            {
+              type: "response.output_text.delta",
+              item_id: item.id,
+              output_index: 0,
+              content_index: 0,
+              delta: "Linear is off.",
+              logprobs: [],
+            },
+          ]),
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: resp },
+    ];
+    return new Response(
+      events.map((e) => "data: " + JSON.stringify(e) + "\n\n").join(""),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
   });
-  const agent = new Agent(db, settings, undefined, () =>
-    provider.responses("gpt-4.1-mini"),
-  );
+  const agent = new Agent(db, settings);
   await agent.enqueue("one", "user", "Is Linear enabled?");
   await agent.tick();
   assert.equal(calls.length, 2);
-  assert.ok(calls.every((c) => c.store === false));
-  assert.doesNotMatch(JSON.stringify(calls), /lin_api_syntheticValue/);
+  assert.ok(
+    calls.every(
+      (c) => c.stream === true && c.store === false && c.model === defaultModel,
+    ),
+  );
+  assert.doesNotMatch(
+    JSON.stringify(calls),
+    /lin_api_syntheticValue|synthetic-shared/,
+  );
   assert.deepEqual(
     calls[1].input
       .filter((x: any) => x.call_id === "call_1")
@@ -322,9 +387,40 @@ test("the OpenAI adapter sends matched follow-up items, disables storage and nev
   );
   assert.equal((await agent.page())[0].answer, "Linear is off.");
 });
+test("missing, expired and rejected shared access preserve pending messages until rotation", async (t) => {
+  const { db, settings, auth } = await fixture();
+  const agent = new Agent(db, settings);
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json(
+      { error: { message: "denied", type: "auth_error" } },
+      { status: 401 },
+    );
+  });
+  await agent.enqueue("one", "user", "Pending");
+  auth.token = "";
+  await agent.tick();
+  assert.match(settings.public().accessProblem ?? "", /missing/);
+  auth.token =
+    "fixture." + Buffer.from('{"exp":1}').toString("base64url") + ".sig";
+  await agent.tick();
+  assert.match(settings.public().accessProblem ?? "", /expired/);
+  assert.equal(calls, 0);
+  auth.token = "rejected";
+  await agent.tick();
+  await agent.tick();
+  assert.equal(calls, 1);
+  assert.match(settings.public().accessProblem ?? "", /refused/);
+  assert.equal((await agent.page())[0].state, "pending");
+  auth.token = "rotated";
+  assert.equal(settings.public().accessProblem, undefined);
+  await agent.tick();
+  assert.equal(calls, 2);
+});
 test("a turn interrupted after claiming an event is marked failed without rerunning its tools", async () => {
   const { agent, settings, model, db } = await fixture();
-  await settings.update({ openai: "test" });
+
   await agent.enqueue("x", "user", "Test");
   await db
     .collection("turns")
@@ -333,4 +429,38 @@ test("a turn interrupted after claiming an event is marked failed without rerunn
   await agent.tick();
   assert.equal(model.doGenerateCalls.length, 0);
   assert.equal((await agent.page())[0].state, "failed");
+});
+
+test("legacy OpenAI keys are ignored without losing Linear settings or custom models", async () => {
+  const { db, key, settings } = await fixture();
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  const body = Buffer.concat([
+    cipher.update(
+      JSON.stringify({
+        openai: "retired",
+        model: "gpt-4.1-mini",
+        linear: "synthetic-linear",
+        enabled: true,
+      }),
+    ),
+    cipher.final(),
+  ]);
+  await db
+    .collection<{ _id: string; data: string }>("settings")
+    .insertOne({
+      _id: "personal",
+      data: Buffer.concat([nonce, cipher.getAuthTag(), body]).toString(
+        "base64",
+      ),
+    });
+  await settings.load();
+  assert.deepEqual(settings.value, {
+    linear: "synthetic-linear",
+    enabled: true,
+    model: defaultModel,
+  });
+  await settings.update({ model: "gpt-4.1-mini" });
+  await settings.load();
+  assert.equal(settings.value.model, "gpt-4.1-mini");
 });

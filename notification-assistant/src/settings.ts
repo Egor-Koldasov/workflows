@@ -1,15 +1,10 @@
+import { defaultModel, WorkflowsAccess } from "./openai.js";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import type { Db } from "mongodb";
 
 export const patch = z.strictObject({
-  openai: z
-    .string()
-    .trim()
-    .max(512)
-    .regex(/^[!-~]*$/)
-    .optional(),
   linear: z
     .string()
     .trim()
@@ -24,7 +19,6 @@ export const patch = z.strictObject({
   enabled: z.boolean().optional(),
 });
 export type Config = {
-  openai: string;
   linear: string;
   model: string;
   enabled: boolean;
@@ -40,8 +34,7 @@ export function master() {
 }
 export class Settings {
   value: Config = {
-    model: "gpt-4.1-mini",
-    openai: "",
+    model: defaultModel,
     linear: "",
     enabled: false,
   };
@@ -50,6 +43,7 @@ export class Settings {
   constructor(
     private db: Db,
     private key: Buffer,
+    readonly access = new WorkflowsAccess(),
   ) {}
   async load() {
     const record = await this.db
@@ -63,12 +57,20 @@ export class Settings {
       buf.subarray(0, 12),
     );
     cipher.setAuthTag(buf.subarray(12, 28));
-    this.value = JSON.parse(
+    const saved = JSON.parse(
       Buffer.concat([
         cipher.update(buf.subarray(28)),
         cipher.final(),
       ]).toString(),
     );
+    // Ignore the retired per-assistant credential even on legacy records.
+    const { linear, enabled, model } = saved;
+    this.value = {
+      linear,
+      enabled,
+      model:
+        "openai" in saved && model === "gpt-4.1-mini" ? defaultModel : model,
+    };
   }
   update(input: z.infer<typeof patch>) {
     const write = this.writing.then(async () => {
@@ -95,11 +97,16 @@ export class Settings {
     return write;
   }
   public() {
-    const { openai, linear, model, enabled } = this.value;
-    return { openai: !!openai, linear: !!linear, model, enabled };
+    const { linear, model, enabled } = this.value;
+    return {
+      accessProblem: this.access.current().problem,
+      linear: !!linear,
+      model,
+      enabled,
+    };
   }
   clean(text: string) {
-    for (const key of [this.value.openai, this.value.linear])
+    for (const key of [this.access.read()?.trim(), this.value.linear])
       if (key) text = text.replaceAll(key, "[hidden]");
     return text
       .replace(/\b(?:lin_api_|sk-)[\w-]{8,}/g, "[hidden]")

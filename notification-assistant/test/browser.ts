@@ -47,10 +47,11 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const settings = {
-      model: "gpt-4.1-mini",
+      model: "gpt-6.3-astra",
       linear: false,
       enabled: false,
-      openai: false,
+      accessProblem:
+        "Workflows OpenAI access expired. Refresh the Workflows sign-in to resume queued messages.",
     };
     const state: any = { turns: [], alerts: [], integration: "Off", settings };
     let offline = false;
@@ -61,8 +62,16 @@ try {
       if (offline) return route.abort();
       if (req.url().endsWith("settings")) {
         const data = req.postDataJSON();
-        assert.ok(data.openai && data.linear && data.enabled);
-        Object.assign(settings, { linear: true, enabled: true, openai: true });
+        assert.deepEqual(data, {
+          model: "gpt-6.3-astra",
+          linear: "synthetic",
+          enabled: true,
+        });
+        Object.assign(settings, {
+          linear: true,
+          enabled: true,
+          accessProblem: undefined,
+        });
         state.integration = "Subscribed · waiting for events";
       }
       if (req.url().endsWith("chat")) {
@@ -96,16 +105,24 @@ try {
     };
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
-    await page.getByText("Set up your assistant").waitFor();
+    await page.getByText(/Workflows OpenAI access expired/).waitFor();
     await shot("start");
     await button("Settings").click();
     await page.keyboard.press("Escape");
     await button("Settings").click();
-    await page.locator('[name="openai"]').fill("fake");
+    assert.equal(
+      await page.locator('[name="openai"], [name="remove-openai"]').count(),
+      0,
+    );
+    assert.equal(
+      await page.locator('[name="model"]').inputValue(),
+      "gpt-6.3-astra",
+    );
     await page.locator('[name="linear"]').fill("synthetic");
     await page.getByRole("switch").click();
     await shot("settings");
     await button("Save changes").click();
+    await page.getByRole("alert").waitFor({ state: "hidden" });
     await page.getByText("What should I watch for?").waitFor();
     await page
       .getByLabel("Message", { exact: true })

@@ -9,7 +9,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
-  KeyRound,
+  MessageCircle,
   MessageSquare,
   Settings2,
   X,
@@ -36,7 +36,7 @@ type State = {
   turns: Turn[];
   alerts: { _id: string; attention: Alert }[];
   settings: {
-    openai: boolean;
+    accessProblem?: string;
     linear: boolean;
     enabled: boolean;
     model: string;
@@ -94,10 +94,8 @@ function Settings({
         enabled,
         model: form.get("model"),
       };
-      for (const field of ["openai", "linear"]) {
-        if (form.get("remove-" + field)) update[field] = "";
-        else if (form.get(field)) update[field] = form.get(field);
-      }
+      if (form.get("remove-linear")) update.linear = "";
+      else if (linear) update.linear = linear;
       await api("settings", update);
       await refresh();
       ref.current?.close();
@@ -121,23 +119,10 @@ function Settings({
         </div>
         <section>
           <h3>OpenAI</h3>
-          <p>Chat and new events go to this model. Keys stay on the server.</p>
-          <label>
-            API key
-            <input
-              name="openai"
-              type="password"
-              autoComplete="new-password"
-              placeholder={s.openai ? "Saved · enter to replace" : "sk-…"}
-              maxLength={512}
-            />
-          </label>
-          {s.openai && (
-            <label className="inline">
-              <input name="remove-openai" type="checkbox" />
-              Remove saved key
-            </label>
-          )}
+          <p>
+            {s.accessProblem ??
+              "Chat and new events use the Workflows sign-in."}
+          </p>
           <label>
             Model
             <input
@@ -483,6 +468,9 @@ function App() {
             Connection lost. Retrying… {state && "Showing saved activity."}
           </p>
         )}
+        {state?.settings.accessProblem && (
+          <p role="alert">{state.settings.accessProblem}</p>
+        )}
         {error && (
           <p role="alert">
             {error}
@@ -556,25 +544,16 @@ function App() {
                   <div className="mark">
                     <Bell />
                   </div>
-                  <h1>
-                    {state.settings.openai
-                      ? "What should I watch for?"
-                      : "Set up your assistant"}
-                  </h1>
+                  <h1>What should I watch for?</h1>
                   <p>
-                    {state.settings.openai
-                      ? "Tell me what matters. I’ll flag it here when it needs your attention."
-                      : "Connect a model to start chatting. Add Linear to hear about new notifications that need your attention."}
+                    Tell me what matters. I’ll flag it here when it needs your
+                    attention.
                   </p>
                   <div className="setup">
                     <button onClick={open}>
-                      <KeyRound />
-                      OpenAI
-                      <span>
-                        {state.settings.openai
-                          ? state.settings.model
-                          : "Add API key"}
-                      </span>
+                      <MessageCircle />
+                      Workflows
+                      <span>{state.settings.model}</span>
                       <ChevronRight />
                     </button>
                     <button onClick={open}>
@@ -606,13 +585,6 @@ function App() {
         )}
         {!activity && (
           <>
-            {state && !state.settings.openai && state.turns.length > 0 && (
-              <button className="warning" onClick={open}>
-                <KeyRound />
-                Add an OpenAI key to process the queue
-                <ChevronRight />
-              </button>
-            )}
             {state?.settings.enabled &&
               /fail|retry|offline/i.test(state.integration) && (
                 <button className="warning" onClick={open}>
