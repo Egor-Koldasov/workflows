@@ -370,6 +370,36 @@ article p {
 article a {
   color: var(--text);
 }
+.answer-table {
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.answer-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.answer-table th,
+.answer-table td {
+  min-width: clamp(7rem, 15vw, 11rem);
+  padding: 10px 13px;
+  vertical-align: top;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.answer-table th {
+  background: var(--surface);
+  font-weight: 650;
+}
+.answer-table td {
+  border-top: 1px solid var(--line);
+}
+.answer-table :is(th, td) + :is(th, td) {
+  border-inline-start: 1px solid var(--line);
+}
 article h1,
 article h2 {
   font: 650 19px "DM Sans Variable";

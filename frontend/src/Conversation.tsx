@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ChevronDown, LoaderCircle, Wrench } from "lucide-react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { Entry, Thread } from "../../server/src/contract.ts";
 
 import { CopyText } from "./CopyText.tsx";
@@ -96,8 +97,24 @@ export function Conversation({
               <article key={entry.id} aria-label="Assistant response">
                 <Markdown
                   skipHtml
+                  remarkPlugins={[remarkGfm]}
                   components={{
                     img: () => null,
+                    table: ({ children }) => (
+                      <div
+                        className="answer-table"
+                        role="region"
+                        aria-label="Response table"
+                        tabIndex={0}
+                      >
+                        <table>{children}</table>
+                      </div>
+                    ),
+                    th: ({ children, style }) => (
+                      <th scope="col" style={style}>
+                        {children}
+                      </th>
+                    ),
                     a: (props) => (
                       <a {...props} target="_blank" rel="noreferrer" />
                     ),
