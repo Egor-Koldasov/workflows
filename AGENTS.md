@@ -6,4 +6,4 @@ This is a personal lab for learning how to build AI agents, integrate them into 
 - The owner controls `core/`, including the LLM loop, adapters, tools, and CLI. Read it for context. Only add, edit, move, delete, or reformat files there when the owner explicitly requests that specific core change. A request for a feature elsewhere does not grant permission to change core.
 - Keep experiments outside `core/` and use the existing interfaces. Respect any additional areas the owner reserves.
 - Use TypeScript. Run `npm run typecheck` and relevant tests. Keep secrets in the ignored root `.env`.
-- Commit completed changes locally by default. Push only when the owner explicitly requests it.
+- Unless the owner says otherwise, commit completed changes and push them to the current branch’s configured upstream. Verify that the remote branch points to the pushed commit. Leave unrelated staged and unstaged work untouched.
