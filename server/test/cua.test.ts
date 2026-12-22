@@ -233,8 +233,59 @@ test("native calls preserve exact arguments and per-call text, structured, error
   assert.match(image, /Fixture content/);
   assert.match(image, /width/);
   await apiProvider.executeLlmRequest(items, []);
+  assert.match(JSON.stringify(sent), /Fixture refusal.*Fixture content/);
+  assert.doesNotMatch(JSON.stringify(sent), /AQID|input_image/);
+  const nextTurn = deviceTools(devices, provider);
+  await nextTurn.apiProvider.executeLlmRequest(items, []);
   assert.doesNotMatch(
     JSON.stringify([items, sent]),
     /AQID|Fixture content|Fixture refusal/,
   );
+});
+
+test("only bounded recent text survives on later steps, with truncation visible", async () => {
+  const devices = new Devices(randomUUID());
+  let count = 0;
+  devices.target = () => ({
+    id: "test",
+    catalog: example,
+    call: async () => ({
+      content: [
+        { type: "text", text: "State-" + ++count + "x".repeat(5000) + "Tail" },
+      ],
+    }),
+  });
+  const provider = new OpenaiAdapter();
+  let prior = "",
+    fresh = "";
+  provider.executeLlmRequest = async (p, q) => {
+    prior = JSON.stringify(p);
+    fresh = JSON.stringify(q);
+    return {} as Awaited<ReturnType<typeof provider.executeLlmRequest>>;
+  };
+  const { tools, apiProvider } = deviceTools(devices, provider);
+  const history: Parameters<typeof provider.executeLlmRequest>[0] = [];
+  await apiProvider.executeLlmRequest([], []);
+  for (let i = 1; i <= 8; i++) {
+    const output = await tools[0][1].execute({});
+    const input = apiProvider.storageAdapter.buildApiItemsFromAssembledInput({
+      system: {
+        type: LlmLoop.InputPrefixType.Continuation,
+        addedToolDefinitions: [],
+        systemPromptUpdates: [],
+        toolResults: [{ output, callId: "call" + i }],
+      },
+      user: { messages: [] },
+    });
+    await apiProvider.executeLlmRequest(history, input);
+    assert.ok(fresh.includes("State-" + i + "x".repeat(5000) + "Tail"));
+    history.push(...input);
+  }
+  assert.deepEqual(
+    prior.match(/State-\d/g),
+    [2, 3, 4, 5, 6, 7].map((i) => "State-" + i),
+  );
+  assert.match(prior, /Earlier result truncated/);
+  assert.doesNotMatch(prior, /Tail/);
+  assert.doesNotMatch(JSON.stringify(history), /State-/);
 });

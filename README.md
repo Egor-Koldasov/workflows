@@ -107,7 +107,7 @@ The model receives the connected driver’s complete native MCP catalog and init
 
 A single connected Mac is selected automatically. To select a specific Mac, set `CUA_DEVICE_ID` on the API to its exact `DEVICE_ID` and restart the API. Without a selection, multiple connected Macs leave device tools unavailable. A turn stays bound to one connection even if another Mac connects or replaces it.
 
-The [server](server/src/deviceTools.ts) supplies current tool definitions even for older chats and sends observation text and screenshot pixels to the next model request only. The history still stores action arguments (including typed text), metadata, errors and model replies. Avoid sensitive content. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
+The [server](server/src/deviceTools.ts) supplies current tool definitions even for older chats. The next model request gets the full tool result including supported images. Later steps in that turn can compare text from up to six recent results, capped at 4,096 characters each with truncation marked. Screenshots never repeat. These observations stay out of saved history, which still includes action arguments (including typed text), metadata, errors and model replies. Avoid sensitive content. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
 
 ## Send a correction or stop a task
 

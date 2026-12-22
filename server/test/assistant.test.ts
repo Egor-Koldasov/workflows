@@ -307,7 +307,7 @@ function fakeDevice(
   return dispatch;
 }
 
-test("an existing thread gains device tools and screenshots reach only the next model request", async (t) => {
+test("a turn can verify navigation against prior text without replaying screenshots or saving observations", async (t) => {
   provider.executeLlmRequest = async () => reply("Hello");
   await send("Hi");
   await assistant.stop();
@@ -321,7 +321,8 @@ test("an existing thread gains device tools and screenshots reach only the next 
     await http.close();
   });
   const actions: string[] = [];
-  const jpeg = "/9j/AA==";
+  const before = "/9j/AA==";
+  const after = "/9j/BB==";
 
   connectDevice(
     address.replace("http:", "ws:") + "/api/connector",
@@ -343,12 +344,20 @@ test("an existing thread gains device tools and screenshots reach only the next 
       return action.name === "get_window_state"
         ? {
             content: [
-              { type: "image", mimeType: "image/jpeg", data: jpeg },
-              { type: "text", text: "AXButton" },
+              {
+                type: "image",
+                mimeType: "image/jpeg",
+                data: actions.length === 1 ? before : after,
+              },
+              { type: "text", text: "AXButton Alpha, AXButton Beta" },
             ],
-            structuredContent: { pid: 100 },
+            structuredContent: {
+              pid: 100,
+              window_title:
+                actions.length === 1 ? "FirstFixture" : "SecondFixture",
+            },
           }
-        : { content: [{ type: "text", text: "clicked" }] };
+        : { content: [{ type: "text", text: "effect: unverifiable" }] };
     },
   );
   await t.waitFor(() => assert.equal(devices.list().length, 1));
@@ -375,6 +384,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
       }) as Response;
     switch (requests.length) {
       case 1:
+      case 3:
         return call("get_window_state", { pid: 100, window_id: 42, query: "" });
       case 2:
         return call("click", {
@@ -390,19 +400,32 @@ test("an existing thread gains device tools and screenshots reach only the next 
   };
   await enabled.send({ id: randomUUID(), text: "Click on my Office Mac" });
   await enabled.stop();
-  assert.deepEqual(actions, ["get_window_state", "click"]);
-  assert.equal(requests.length, 3);
+  assert.deepEqual(actions, ["get_window_state", "click", "get_window_state"]);
+  assert.equal(requests.length, 4);
   assert.match(requests[0], /get_window_state/);
-  assert.ok(requests[1].includes("data:image/jpeg;base64," + jpeg));
+  assert.ok(requests[1].includes("data:image/jpeg;base64," + before));
   assert.match(requests[1], /input_image/);
   assert.match(requests[1], /structuredContent/);
-  assert.match(requests[2], /clicked/);
-  assert.ok(!requests[2].includes(jpeg));
+  assert.match(requests[2], /effect: unverifiable/);
+  assert.ok(!requests[2].includes(before));
+  assert.match(
+    requests[3],
+    /FirstFixture.*effect: unverifiable.*SecondFixture/,
+  );
+  assert.ok(!requests[3].includes(before));
+  assert.ok(requests[3].includes(after));
   await enabled.send({ id: randomUUID(), text: "Thanks" });
   await enabled.stop();
   const thread = await enabled.read(true);
   assert.equal(thread.status, "idle");
-  assert.ok(!JSON.stringify(thread).includes(jpeg));
+  assert.equal(requests.length, 5);
+  for (const data of [requests[4], JSON.stringify(thread)]) {
+    assert.doesNotMatch(
+      data,
+      /FirstFixture|SecondFixture|effect: unverifiable|AXButton Alpha/,
+    );
+    assert.ok(!data.includes(before) && !data.includes(after));
+  }
   assert.deepEqual(thread.setup.tools, [
     "get-time",
     "get_window_state",
