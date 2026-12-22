@@ -136,7 +136,11 @@ function App() {
                     technical={technical}
                   />
                 ))}
-              <Composer empty={empty} enterSends={enterSends} />
+              <Composer
+                empty={empty}
+                enterSends={enterSends}
+                activeId={thread.data.activeId}
+              />
             </>
           ) : (
             <div className="loading">

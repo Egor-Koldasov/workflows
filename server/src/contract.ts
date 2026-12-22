@@ -9,7 +9,9 @@ export type Entry =
 
 export type Thread = {
   revision: number;
-  status: "running" | "idle" | "failed";
+  status: "running" | "idle" | "failed" | "stopped";
+  activeId?: string;
+  problem?: string;
   entries: Entry[];
   setup: { model: string; tools: string[] };
   raw?: {

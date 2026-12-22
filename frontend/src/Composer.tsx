@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Clock3, GitFork, LoaderCircle, Sparkles } from "lucide-react";
-import { assistantKey, postMessage } from "./assistant.ts";
+import {
+  ArrowUp,
+  Square,
+  Clock3,
+  GitFork,
+  LoaderCircle,
+  Sparkles,
+} from "lucide-react";
+import { assistantKey, postMessage, stopTurn } from "./assistant.ts";
 
 const suggestions = [
   {
@@ -24,13 +31,21 @@ const suggestions = [
 export function Composer({
   empty,
   enterSends,
+  activeId,
 }: {
   empty: boolean;
   enterSends: boolean;
+  activeId?: string;
 }) {
   const [draft, setDraft] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const client = useQueryClient();
+  const cancel = useMutation({
+    mutationFn: stopTurn,
+    onSettled() {
+      void client.invalidateQueries({ queryKey: assistantKey });
+    },
+  });
   const mutation = useMutation({
     mutationFn: postMessage,
     onSuccess() {
@@ -83,6 +98,22 @@ export function Composer({
             }
           }}
         />
+        {activeId && (
+          <button
+            className="stop-turn"
+            type="button"
+            title="Stop current task"
+            aria-label="Stop current task"
+            disabled={cancel.isPending}
+            onClick={() => cancel.mutate(activeId)}
+          >
+            {cancel.isPending ? (
+              <LoaderCircle className="spin" />
+            ) : (
+              <Square size={14} fill="currentColor" />
+            )}
+          </button>
+        )}
         <button
           type="submit"
           className="send"
@@ -96,6 +127,9 @@ export function Composer({
           )}
         </button>
       </form>
+      {cancel.isError && cancel.variables === activeId && (
+        <p role="alert">Couldn’t confirm the stop request. Try again.</p>
+      )}
       {mutation.isError && (
         <p role="alert">Couldn’t confirm delivery. Send again to retry.</p>
       )}

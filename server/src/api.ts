@@ -1,8 +1,23 @@
+import {turnFetch} from "./turn.ts"
 import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { Assistant } from "./assistant.ts";
 import { connect } from "./database.ts";
 import { createApi } from "./http.ts";
 import { Devices } from "./devices.ts";
+
+// Expiry is a local scheduling hint only. The provider verifies authorization.
+function accessReady() {
+  const token = process.env.ACCESS_TOKEN?.trim();
+  if (!token) return false;
+  try {
+    const { exp } = JSON.parse(
+      Buffer.from(token.split(".")[1], "base64url").toString(),
+    );
+    return typeof exp !== "number" || exp * 1000 > Date.now() + 5000;
+  } catch {
+    return true;
+  } // Opaque API keys have no local expiry.
+}
 
 const provider = new OpenaiAdapter();
 const { client, store, userId } = await connect();
@@ -12,7 +27,9 @@ const assistant = new Assistant(
   provider,
   userId,
   token ? new Devices(token) : undefined,
+  accessReady,
 );
+provider.client=provider.client.withOptions({fetch:turnFetch})
 const api = createApi(assistant);
 await assistant.recover();
 const recovery = setInterval(() => {

@@ -6,7 +6,6 @@ import {
 } from "../memory/memory-storage.ts";
 import {
   LlmLoopContentStorage as Content,
-  LlmLoopContentStorage,
   LlmLoopStatusStorage as Status,
 } from "../../design/storage.ts";
 
@@ -33,26 +32,60 @@ const initialStatus = {
 
 // A turn gets a private snapshot. Other clients may enqueue while it runs.
 // Only the current lease holder can commit a batch or release the thread.
-class MongoContentStorage
-  implements LlmLoopContentStorage.ContentStorageAdapter
-{
-  constructor(private db: Db) {}
+class MongoContentStorage extends MemoryContentStorage {
+  private inputs = new Map<string, Pending>();
+  constructor(
+    private threads: Collection<MongoThread>,
+    private owner: { _id: string; "lease.token": string },
+    items: Item[],
+    first: Pending,
+  ) {
+    super();
+    this.apiItems.set(owner._id, items);
+    this.inputs.set(first.id, first);
+  }
+
+  async queued() {
+    const row = await this.threads.findOne(this.owner, {
+      projection: { queue: 1 },
+    });
+    if (!row) throw new Error("Thread lease lost");
+    for (const input of row.queue) this.inputs.set(input.id, input);
+    return row.queue;
+  }
+
+  // A rejected request never reached inference. Restore only its newly
+  // appended user messages. Keep completed tool outputs and concurrent sends.
+  async requeueRejected(ids: string[]) {
+    const pending = ids.flatMap((id) => this.inputs.get(id) ?? []);
+    if (!pending.length) return;
+    const result = await this.threads.updateOne(this.owner, {
+      $pull: { items: { id: { $in: pending.map((p) => p.id) } } },
+      $push: { queue: { $each: pending, $position: 0 } },
+      $inc: { revision: 1 },
+      $currentDate: { updatedAt: true },
+    });
+    if (!result.matchedCount) throw new Error("Thread lease lost");
+  }
+
   override async appendApiItems<T>(
     id: string,
     items: Content.LlmProviderApiItem<T>[],
   ) {
     if (id !== this.owner._id) throw new Error("Wrong thread for this lease");
     if (!items.length) return;
-    // Acknowledge the input in the same write as the first append. A crash
-    // between append and the loop's confirmRunningMessages cannot replay it.
+    // Only acknowledge user IDs present in this exact append. An unrelated
+    // tool result or a concurrent arrival must not drain the queue.
+    const ids = items
+      .filter((item) => this.inputs.has(item.id) && !item.isGenerated)
+      .map((item) => item.id);
     const result = await this.threads.updateOne(this.owner, {
       $push: { items: { $each: items } },
-      ...(this.firstBatch && { $pull: { queue: { id: this.pendingId } } }),
+      ...(ids.length && { $pull: { queue: { id: { $in: ids } } } }),
       $inc: { revision: 1 },
       $currentDate: { updatedAt: true },
     });
     if (!result.matchedCount) throw new Error("Thread lease lost");
-    this.firstBatch = false;
     await super.appendApiItems(id, items);
   }
 }
@@ -60,6 +93,8 @@ class MongoContentStorage
 export type TurnStorage = {
   contentStorage: Content.ContentStorageAdapter;
   statusStorage: Status.StatusStorageAdapter;
+  queued: () => Promise<Pending[]>;
+  requeueRejected: (ids: string[]) => Promise<void>;
 };
 
 export class MongoLoopStorage {
@@ -117,15 +152,25 @@ export class MongoLoopStorage {
     const statusStorage = new MemoryStatusStorage();
     const state = statusStorage.getThread(id);
     state.llmExecutionStatus = thread.execution;
+    // Only this lease can be running. A stale start timestamp left by an
+    // interrupted worker must not prevent the next wake from making progress.
+    if (thread.execution.lastStarted > thread.execution.lastEnded) {
+      statusStorage.markEnded(id, Status.ExecutionResult.Error);
+    }
     state.userMessageQueue = [thread.queue[0]];
     const contentStorage = new MongoContentStorage(
       this.threads,
       owner,
-      thread.queue[0].id,
       thread.items,
+      thread.queue[0],
     );
     try {
-      await execute({ contentStorage, statusStorage });
+      await execute({
+        contentStorage,
+        statusStorage,
+        queued: () => contentStorage.queued(),
+        requeueRejected: (ids) => contentStorage.requeueRejected(ids),
+      });
     } catch (error) {
       statusStorage.markEnded(id, Status.ExecutionResult.Error);
       throw error;
@@ -147,7 +192,10 @@ export class MongoLoopStorage {
       { "lease.expiresAt": { $lte: new Date() } },
       {
         $unset: { lease: "" },
-        $set: { "execution.lastResult": Status.ExecutionResult.Error },
+        $set: {
+          "execution.lastResult": Status.ExecutionResult.Error,
+          "execution.lastEnded": Date.now(),
+        },
         $inc: { revision: 1 },
         $currentDate: { updatedAt: true },
       },

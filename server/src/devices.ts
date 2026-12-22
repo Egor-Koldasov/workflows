@@ -30,7 +30,12 @@ export class Devices {
     return Array.from(this.sessions.values(), ({ info }) => info);
   }
 
-  async computerUse(id: string, action: Action): Promise<Outcome> {
+  async computerUse(
+    id: string,
+    action: Action,
+    signal?: AbortSignal,
+  ): Promise<Outcome> {
+    if (signal?.aborted) return { error: "Stopped before dispatch." };
     const session = this.sessions.get(id);
     if (!session || session.socket.readyState !== WebSocket.OPEN)
       return { error: "Device offline. Check list_devices." };
@@ -45,7 +50,17 @@ export class Devices {
         finish({ error: "Device timed out. The action may have run." });
         session.socket.terminate();
       }, this.timeout);
+      // A dispatched action may already have taken effect. Disconnect the
+      // connector to stop its driver and discard the session's view handles.
+      const abort = () => {
+        finish({
+          error: "Stopped while the device was working. Outcome unknown.",
+        });
+        session.socket.terminate();
+      };
+      signal?.addEventListener("abort", abort, { once: true });
       const finish = (value: Outcome) => {
+        signal?.removeEventListener("abort", abort);
         clearTimeout(timer);
         delete session.pending;
         resolve(value);

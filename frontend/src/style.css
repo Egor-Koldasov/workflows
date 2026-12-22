@@ -280,6 +280,14 @@ textarea {
 textarea::placeholder {
   color: var(--muted);
 }
+.stop-turn {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
 .send {
   flex: none;
   width: 38px;

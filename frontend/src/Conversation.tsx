@@ -116,10 +116,15 @@ export function Conversation({
             Thinking…
           </div>
         )}
+        {thread.status === "stopped" && (
+          <div className="thinking">
+            Stopped. Actions already sent may have completed.
+          </div>
+        )}
         {thread.status === "failed" && (
           <p role="alert">
-            Couldn’t finish this response. Your message was saved. Check the
-            server and send a follow-up to continue.
+            {thread.problem ??
+              "Couldn’t finish this response. Your message was saved. Check the server and send a follow-up to continue."}
           </p>
         )}
       </div>

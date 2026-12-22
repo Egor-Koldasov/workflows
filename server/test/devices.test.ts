@@ -141,3 +141,32 @@ test("the connector rejects unrecognized actions before executing them", async (
   assert.equal((await once(ws, "close"))[0], 1008);
   assert.equal(called, false);
 });
+
+test("cancel aborts only the active device action and never resends after reconnect", async (t) => {
+  const { devices, url, token } = await setup(t);
+  const controller = new AbortController();
+  let calls = 0,
+    aborted = false;
+  connectDevice(url, token, mac("worker"), async (_, signal) => {
+    calls++;
+    await once(signal, "abort");
+    aborted = true;
+    return { ok: true };
+  });
+  await t.waitFor(() => assert.equal(devices.list().length, 1));
+  const pending = devices.computerUse("worker", screenshot, controller.signal);
+  await t.waitFor(() => assert.equal(calls, 1));
+  controller.abort();
+  assert.match(JSON.stringify(await pending), /unknown/);
+  await t.waitFor(() => assert.ok(aborted && devices.list().length === 0));
+  connectDevice(url, token, mac("worker"), async () => {
+    calls++;
+    return { ok: true };
+  });
+  await t.waitFor(() => assert.equal(devices.list().length, 1));
+  assert.equal(calls, 1);
+  assert.deepEqual(await devices.computerUse("worker", screenshot), {
+    ok: true,
+  });
+  assert.equal(calls, 2);
+});

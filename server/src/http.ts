@@ -46,6 +46,13 @@ export function createApi(assistant: Assistant) {
     return reply.code(202).send({ id: body.data.id });
   });
 
+  api.post("/api/assistant/stop", async (request, reply) => {
+    const body = z.strictObject({ activeId: z.uuid() }).safeParse(request.body);
+    if (!body.success)
+      return reply.code(400).send({ error: "Expected the active turn ID" });
+    return { stopped: assistant.cancel(body.data.activeId) };
+  });
+
   api.post("/api/webrtc-session", async (request, reply) => {
     const body = webRtcSessionBody.safeParse(request.body);
     if (!body.success) {

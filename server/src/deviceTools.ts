@@ -30,7 +30,11 @@ function withoutDeviceDefinitions(items: Items): Items {
       : [];
   });
 }
-export function deviceTools(devices: Devices | undefined, provider: Provider) {
+export function deviceTools(
+  devices: Devices | undefined,
+  provider: Provider,
+  signal?: AbortSignal,
+) {
   const list: LlmLoopTools.ToolPair<{}> = [
     {
       name: listName,
@@ -60,7 +64,11 @@ export function deviceTools(devices: Devices | undefined, provider: Provider) {
       parameters,
     },
     {
-      paramsValidator: params,
+      // The first iteration may contain an unanswered legacy call. Discard
+      // its arguments and return an interruption result, never dispatch it.
+      get paramsValidator() {
+        return started ? params : z.object({});
+      },
       async execute({ deviceId, action }) {
         // A previous worker may have crashed after sending this action.
         if (!started)
@@ -69,7 +77,7 @@ export function deviceTools(devices: Devices | undefined, provider: Provider) {
               "Interrupted action, outcome unknown. Inspect the screen before proceeding.",
           };
         if (!devices) return { error: "Computer use disabled." };
-        const result = await devices.computerUse(deviceId, action);
+        const result = await devices.computerUse(deviceId, action, signal);
         if (!("observation" in result)) return result;
         const output = {
           observation: randomUUID(),

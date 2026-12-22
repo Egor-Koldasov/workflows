@@ -432,3 +432,344 @@ test("a worker restart never replays an interrupted computer action", async (t) 
     /Interrupted action/,
   );
 });
+
+test("expired access holds the queue without claiming it or calling a model", async () => {
+  let ready = false,
+    calls = 0;
+  const waiting = new Assistant(
+    store,
+    provider,
+    userId,
+    undefined,
+    () => ready,
+  );
+  provider.executeLlmRequest = async () => {
+    calls++;
+    return reply("ready");
+  };
+  await waiting.send({ id: randomUUID(), text: "pending" });
+  await waiting.recover();
+  await waiting.stop();
+  const state = await waiting.read();
+  assert.equal(state.status, "failed");
+  assert.match(state.problem ?? "", /expired/);
+  assert.ok(state.entries[0].role === "user" && state.entries[0].queued);
+  assert.equal(calls, 0);
+  ready = true;
+  await waiting.recover();
+  await waiting.stop();
+  assert.equal(calls, 1);
+  assert.equal((await waiting.read()).status, "idle");
+});
+
+test("restart closes an unfinished legacy computer call and preserves the queued correction", async (t) => {
+  const devices = new Devices(randomUUID());
+  const dispatch = t.mock.method(devices, "computerUse");
+  const worker = new Assistant(store, provider, userId, devices, () => false);
+  await worker.send({ id: randomUUID(), text: "correction" });
+  const [interrupted] = provider.storageAdapter.getApiItemsFromResponse({
+    model: "stub",
+    output: [
+      {
+        id: randomUUID(),
+        type: "function_call",
+        call_id: "old-call",
+        name: "computer_use",
+        arguments: JSON.stringify({
+          deviceId: "mac",
+          action: { type: "click", x: 10, y: 10, button: "left" },
+        }),
+      },
+    ],
+  } as Response);
+  await store.threads.updateOne(
+    { _id: userId },
+    {
+      $push: { items: interrupted },
+      $set: {
+        lease: { token: "dead", expiresAt: new Date(0) },
+        "execution.lastStarted": Date.now() - 2000,
+        "execution.lastEnded": 0,
+      },
+    },
+  );
+  const restarted = new Assistant(store, provider, userId, devices);
+  const requests: string[] = [];
+  provider.executeLlmRequest = async (_, input) => {
+    requests.push(JSON.stringify(input));
+    return reply("Recovered");
+  };
+  await restarted.recover();
+  await restarted.stop();
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /old-call/);
+  assert.match(requests[0], /Interrupted action/);
+  assert.match(requests[0], /correction/);
+  const row = await restarted.read(true);
+  assert.equal(row.raw!.queue.length, 0);
+  assert.equal(row.status, "idle");
+});
+
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
+}
+
+test(
+  "follow-ups sent during device work are included with the result before the next model call",
+  { timeout: 6000 },
+  async (t) => {
+    const devices = new Devices(randomUUID());
+    const worker = new Assistant(store, provider, userId, devices);
+    const gate = latch();
+    const acting = latch();
+    const dispatch = t.mock.method(devices, "computerUse", async () => {
+      acting.resolve();
+      await gate.promise;
+      return { observation: "Test window" };
+    });
+    const requests: string[] = [];
+    provider.executeLlmRequest = async (_, input) => {
+      requests.push(JSON.stringify(input));
+      if (requests.length === 1)
+        return {
+          model: "stub",
+          output: [
+            {
+              id: randomUUID(),
+              type: "function_call",
+              name: "computer_use",
+              call_id: "during",
+              arguments: JSON.stringify({
+                deviceId: "local",
+                action: { type: "list_windows", app: "Test" },
+              }),
+            },
+          ],
+        } as Response;
+      return reply("Corrected");
+    };
+    await worker.send({ id: randomUUID(), text: "begin" });
+    await acting.promise;
+    const update = { id: randomUUID(), text: "use the second window" };
+    await worker.send(update);
+    await worker.send(update);
+    assert.equal((await worker.read(true)).raw?.queue.length, 1);
+    gate.resolve();
+    await worker.stop();
+    assert.equal(dispatch.mock.callCount(), 1);
+    assert.equal(requests.length, 2);
+    assert.match(requests[1], /during/);
+    assert.match(requests[1], /use the second window/);
+    const state = await worker.read(true);
+    assert.equal(state.raw?.queue.length, 0);
+    assert.equal(
+      state.entries.filter((e) => e.role === "user" && e.text === update.text)
+        .length,
+      1,
+    );
+  },
+);
+
+test(
+  "Stop targets one active run and keeps the next user message",
+  { timeout: 6000 },
+  async (t) => {
+    const devices = new Devices(randomUUID());
+    const worker = new Assistant(store, provider, userId, devices);
+    const http = createApi(worker);
+    t.after(() => http.close());
+    const acting = latch();
+    const dispatch = t.mock.method(
+      devices,
+      "computerUse",
+      async (_id: string, _action: unknown, signal: AbortSignal) => {
+        acting.resolve();
+        await once(signal, "abort");
+        return { error: "Stopped during action, outcome unknown." };
+      },
+    );
+    const requests: string[] = [];
+    provider.executeLlmRequest = async (_, input) => {
+      requests.push(JSON.stringify(input));
+      if (requests.length === 1)
+        return {
+          model: "stub",
+          output: [
+            {
+              id: randomUUID(),
+              type: "function_call",
+              name: "computer_use",
+              call_id: "stop",
+              arguments: JSON.stringify({
+                deviceId: "local",
+                action: { type: "list_windows", app: "Test" },
+              }),
+            },
+          ],
+        } as Response;
+      return reply("Next task");
+    };
+    await worker.send({ id: randomUUID(), text: "begin" });
+    await acting.promise;
+    const { activeId } = await worker.read();
+    assert.ok(activeId);
+    const stop = (id: string) =>
+      http.inject({
+        url: "/api/assistant/stop",
+        method: "POST",
+        payload: { activeId: id },
+      });
+    assert.equal((await stop(randomUUID())).json().stopped, false);
+    await worker.send({ id: randomUUID(), text: "new work" });
+    assert.equal((await stop(activeId)).json().stopped, true);
+    await worker.stop();
+    assert.equal((await stop(activeId)).json().stopped, false);
+    assert.equal(dispatch.mock.callCount(), 1);
+    assert.equal(requests.length, 2);
+    assert.match(requests[1], /new work/);
+    assert.equal((await worker.read()).status, "idle");
+  },
+);
+
+test("model authorization rejection restores the input and waits for a new worker", async () => {
+  const denied = new Assistant(store, provider, userId);
+  let calls = 0;
+  provider.executeLlmRequest = async () => {
+    calls++;
+    throw Object.assign(new Error("redacted"), { status: 401 });
+  };
+  const id = randomUUID();
+  await denied.send({ id, text: "first" });
+  await denied.stop();
+  await denied.send({ id, text: "first" });
+  await denied.send({ id: randomUUID(), text: "second" });
+  await denied.recover();
+  await denied.stop();
+  assert.equal(calls, 1);
+  const state = await denied.read(true);
+  assert.equal(state.raw?.queue.length, 2);
+  assert.equal(state.status, "failed");
+  assert.match(state.problem ?? "", /access was refused/);
+  assert.deepEqual(
+    state.entries.map((e) => e.role === "user" && e.text),
+    ["first", "second"],
+  );
+  const restarted = new Assistant(store, provider, userId);
+  provider.executeLlmRequest = async () => reply("done");
+  await restarted.recover();
+  await restarted.stop();
+  assert.equal((await restarted.read(true)).raw?.queue.length, 0);
+});
+
+test(
+  "Stop aborts the SDK stream and releases the lease before another turn",
+  { timeout: 5000 },
+  async (t) => {
+    const { turnFetch } = await import("../src/turn.ts");
+    const local = new OpenaiAdapter();
+    const streaming = latch();
+    let aborted = false;
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (_url: unknown, opts: { signal: AbortSignal }) => {
+        const stream = new ReadableStream({
+          start(controller) {
+            opts.signal.addEventListener(
+              "abort",
+              () => {
+                aborted = true;
+                controller.error(opts.signal.reason);
+              },
+              { once: true },
+            );
+            controller.enqueue(
+              new TextEncoder().encode(
+                'data: {"type":"response.in_progress"}\n\n',
+              ),
+            );
+            streaming.resolve();
+          },
+        });
+        return new Response(stream, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      },
+    );
+    local.client = local.client.withOptions({ fetch: turnFetch });
+    const worker = new Assistant(store, local, userId);
+    await worker.send({ id: randomUUID(), text: "wait" });
+    await streaming.promise;
+    const { activeId } = await worker.read();
+    assert.ok(activeId && worker.cancel(activeId));
+    await worker.stop();
+    assert.ok(aborted);
+    assert.equal((await worker.read()).status, "stopped");
+    local.executeLlmRequest = async () => reply("new response");
+    await worker.send({ id: randomUUID(), text: "next" });
+    await worker.stop();
+    assert.equal((await worker.read()).status, "idle");
+  },
+);
+
+test(
+  "Stop during a follow-up append restores it ahead of later input",
+  { timeout: 5000 },
+  async (t) => {
+    const next = randomUUID();
+    const appending = latch(),
+      release = latch();
+    const update = store.threads.updateOne.bind(store.threads);
+    t.mock.method(
+      store.threads,
+      "updateOne",
+      async (...args: Parameters<typeof update>) => {
+        const result = await update(...args);
+        if (
+          JSON.stringify(args[1]).includes(next) &&
+          JSON.stringify(args[1]).includes("$pull")
+        ) {
+          appending.resolve();
+          await release.promise;
+        }
+        return result;
+      },
+    );
+    const requests: string[] = [];
+    provider.executeLlmRequest = async (_, input) => {
+      requests.push(JSON.stringify(input));
+      if (requests.length === 1) {
+        await assistant.send({ id: next, text: "keep me" });
+        return {
+          model: "stub",
+          output: [
+            {
+              id: randomUUID(),
+              type: "function_call",
+              name: "get-time",
+              call_id: "clock",
+              arguments: "{}",
+            },
+          ],
+        } as Response;
+      }
+      return reply("ok");
+    };
+    await assistant.send({ id: randomUUID(), text: "start" });
+    await appending.promise;
+    const state = await assistant.read();
+    assert.ok(state.activeId && assistant.cancel(state.activeId));
+    release.resolve();
+    await assistant.stop();
+    assert.equal(requests.length, 2);
+    assert.match(requests[1], /keep me/);
+    const final = await assistant.read(true);
+    assert.equal(final.raw?.queue.length, 0);
+    assert.equal(final.entries.filter((e) => e.id === next).length, 1);
+  },
+);

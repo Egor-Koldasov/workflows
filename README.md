@@ -103,10 +103,18 @@ The model can call `list_devices`, then `computer_use` with a device ID and one 
 
 The [server](server/src/deviceTools.ts) supplies current tool definitions even for older chats and sends observation text and screenshot pixels to the next model request only. The history still stores action arguments (including typed text), metadata, errors and model replies. Avoid sensitive content. A timeout or disconnect can leave an action's outcome unknown. The server never queues it for reconnection.
 
+## Send a correction or stop a task
+
+You can send while the assistant is working. Messages received during a tool call join its result in the next model request. An already running request cannot see new input. When it finishes without another tool step, queued messages start the next turn. A queued correction cannot undo a device action already dispatched.
+
+Use the square **Stop current task** button beside Send to cancel the displayed turn. The API aborts the active provider request and disconnects an in-flight device action. The connector reconnects automatically. Check the device before retrying an uncertain action. Unsent follow-ups stay queued. After a crash, lease recovery can take up to about 75 seconds. An orphaned computer call receives an interrupted result when you continue.
+
+If the configured access token has expired or the provider rejects authorization, refresh the Workflows credentials and restart the API. The worker leaves unanswered inputs queued and reports the access problem in chat.
+
 ## Follow a turn
 
 1. [The client](frontend/src/Composer.tsx) creates a UUID for the message. [The API](server/src/http.ts) validates its text and returns 202 once MongoDB accepts it. Retries reuse that message ID.
-2. [The assistant](server/src/assistant.ts) calls `LlmLoop.wakeUp({ tools }, connectors, userId)`. Each caller chooses its tools explicitly. The CLI and server use `LlmLoop.baseTools()` for the clock. The server adds device tools when connectors are enabled. The existing `leaseMainThread` returns the user ID as the main thread key. The [MongoDB adapter](core/src/db/mongodb/mongo-storage.ts) leases that key so simultaneous sends run in order. It removes the first queued message in the same write that appends the input.
+2. [The assistant](server/src/assistant.ts) calls `LlmLoop.wakeUp({ tools }, connectors, userId)`. Each caller chooses its tools explicitly. The CLI and server use `LlmLoop.baseTools()` for the clock. The server adds device tools when connectors are enabled. The existing `leaseMainThread` returns the user ID as the main thread key. The [MongoDB adapter](core/src/db/mongodb/mongo-storage.ts) leases that key so simultaneous sends run in order. It removes only the queued IDs included in each input append, in that same write.
 3. The adapter stores provider items, including tool calls and results. It buffers synchronous status callbacks until the worker releases the lease. The worker then checks for more input. Recovery checks only this user's lease on startup and every 15 seconds. An expired lease marks an interrupted turn failed. Already consumed requests are never automatically resent to the provider.
 4. Each visible write increments a revision. [The notification process](server/src/events.ts) checks the user's revision every 750 ms while clients are connected. Clients refresh on changes and reconnects. They fall back to periodic reads while disconnected.
 
@@ -119,6 +127,7 @@ Use [the JSON types](server/src/contract.ts) and proxy these paths as in [Vite](
 | `GET /api/assistant`                | Current conversation, setup, status and revision. An unused assistant returns an empty list of entries. |
 | `GET /api/assistant?view=technical` | The same snapshot with `raw.items` and `raw.queue` in storage order.                                    |
 | `POST /api/assistant/messages`      | Send JSON `{"id":"<message UUID>","text":"Hello"}`. The first message starts the history.               |
+| `POST /api/assistant/stop` | Send `{"activeId":"<current turn UUID>"}` from the latest snapshot. Stale IDs cannot stop a later turn. |
 | `GET /api/events`                   | EventSource sends `null` on connection and a revision number when the conversation changes.             |
 | `GET /api/devices`                  | Returns `enabled` and the current `devices` list with IDs, names, platforms and tools.                  |
 

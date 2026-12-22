@@ -36,6 +36,14 @@ export function postMessage(message: SendMessage) {
   });
 }
 
+export function stopTurn(activeId: string) {
+  return request<{ stopped: boolean }>("/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ activeId }),
+  });
+}
+
 export const assistantKey = ["assistant"];
 
 export function useAssistant(technical: boolean) {

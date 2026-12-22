@@ -1,3 +1,5 @@
+import { duringTurn } from "./turn.ts";
+import { randomUUID } from "node:crypto";
 import { LlmLoop } from "../../core/src/design/agent.ts";
 import {
   LlmLoopContentStorage as Content,
@@ -26,12 +28,17 @@ function text(message: Content.LlmItemMessage) {
 
 export class Assistant {
   private jobs = new Set<Promise<void>>();
+  private active?: { id: string; controller: AbortController };
+  private problem?: string;
+  private stopped = false;
+  private authRejected = false;
 
   constructor(
     private store: MongoLoopStorage,
     private provider: Provider,
     private readonly userId: string,
     readonly devices?: Devices,
+    private readonly authReady: () => boolean = () => true,
   ) {}
 
   // The core's leaseMainThread maps each user to the same key for life.
@@ -80,14 +87,27 @@ export class Assistant {
         queued: true,
       });
     }
+    const problem =
+      queue.length && !this.authReady()
+        ? "Model access has expired. Your messages are still queued. Refresh access and restart the API."
+        : this.problem;
+    const failed =
+      !!problem || row?.execution.lastResult === Status.ExecutionResult.Error;
     return {
       revision: row?.revision ?? 0,
-      status:
-        row?.lease || queue.length
-          ? "running"
-          : row?.execution.lastResult === Status.ExecutionResult.Error
-            ? "failed"
-            : "idle",
+      ...(row?.lease && this.active ? { activeId: this.active.id } : {}),
+      ...(problem ? { problem } : {}),
+      status: row?.lease
+        ? "running"
+        : problem
+          ? "failed"
+          : queue.length
+            ? "running"
+            : this.stopped
+              ? "stopped"
+              : failed
+                ? "failed"
+                : "idle",
       entries,
       setup: {
         model,
@@ -119,28 +139,145 @@ export class Assistant {
     this.wake();
   }
 
+  cancel(activeId: string) {
+    if (this.active?.id !== activeId) return false;
+    this.active.controller.abort();
+    return true;
+  }
+
   private wake() {
+    if (this.authRejected || !this.authReady()) return;
     const job = this.drain()
-      .catch(() => console.error("Assistant turn failed"))
+      .catch(() => {
+        this.problem =
+          "Assistant worker failed. Check the API. Unprocessed messages remain queued.";
+        console.error("Assistant turn failed");
+      })
       .finally(() => this.jobs.delete(job));
     this.jobs.add(job);
   }
 
   private async drain() {
-    const execute = (storage: TurnStorage) => {
-      const tools = LlmLoop.baseTools();
-      const device = deviceTools(this.devices, this.provider);
-      tools.push(...device.tools);
-      return LlmLoop.wakeUp(
-        { tools },
-        {
-          ...storage,
-          apiProvider: device.apiProvider,
-        },
-        this.userId,
-      );
+    const execute = async (storage: TurnStorage) => {
+      const controller = new AbortController();
+      const failed = new Error("Model request failed");
+      let status: number | undefined;
+      const turn = { id: randomUUID(), controller };
+      this.active = turn;
+      this.problem = undefined;
+      this.stopped = false;
+      try {
+        const device = deviceTools(
+          this.devices,
+          this.provider,
+          controller.signal,
+        );
+        const { signal } = controller;
+        const { statusStorage, contentStorage } = storage;
+        const apiProvider: Provider = {
+          storageAdapter: this.provider.storageAdapter,
+          executeLlmRequest: async (prefix, input) => {
+            signal.throwIfAborted();
+            // The loop snapshots input before executing tools. Read any
+            // subsequent messages under this same lease at the model boundary.
+            if (
+              input.some(
+                (item) => item.providerApiData.type === "function_call_output",
+              )
+            ) {
+              const pending = await storage.queued();
+              signal.throwIfAborted();
+              if (pending.length) {
+                const extra =
+                  this.provider.storageAdapter.buildApiItemsFromAssembledInput({
+                    system: {
+                      type: LlmLoop.InputPrefixType.Continuation,
+                      systemPromptUpdates: [],
+                      addedToolDefinitions: [],
+                      toolResults: [],
+                    },
+                    user: {
+                      messages: pending.map((item) => item.data.message),
+                    },
+                  });
+                await contentStorage.appendApiItems(this.userId, extra);
+                if (signal.aborted) {
+                  await storage.requeueRejected(extra.map((item) => item.id));
+                  signal.throwIfAborted();
+                }
+                input = [...input, ...extra];
+              }
+            }
+            signal.throwIfAborted();
+            try {
+              return await duringTurn(signal, () =>
+                device.apiProvider.executeLlmRequest(prefix, input),
+              );
+            } catch (error) {
+              const code = (error as { status?: number })?.status;
+              if (typeof code === "number") status = code;
+              if (code === 401 || code === 403) {
+                this.authRejected = true;
+                this.problem =
+                  "Model access was refused. Refresh access and restart the API. Unanswered messages are still queued.";
+                await storage.requeueRejected(input.map((item) => item.id));
+              }
+              throw error;
+            }
+          },
+        };
+        await LlmLoop.wakeUp(
+          { tools: [...LlmLoop.baseTools(), ...device.tools] },
+          {
+            contentStorage,
+            apiProvider,
+            statusStorage: {
+              ...statusStorage,
+              // A stop at the tool boundary retains its result, but skips the
+              // next request. Discard a response that races cancellation.
+              markStarted(id) {
+                signal.throwIfAborted();
+                statusStorage.markStarted(id);
+              },
+              markEnded: (id, result) => {
+                signal.throwIfAborted();
+                statusStorage.markEnded(id, result);
+                // The generic loop would log the entire private prefix on a
+                // failed call. Finish the turn here with a safe status instead.
+                if (result === Status.ExecutionResult.Error) throw failed;
+              },
+            },
+          },
+          this.userId,
+        );
+      } catch (e) {
+        if (e === failed) {
+          console.error("Model request failed", status ?? "unavailable");
+          if (!this.problem && status)
+            this.problem =
+              "Model request failed (HTTP " +
+              status +
+              "). Your message was saved.";
+          return;
+        }
+        if (!controller.signal.aborted || e !== controller.signal.reason)
+          throw e;
+        storage.statusStorage.markEnded(
+          this.userId,
+          Status.ExecutionResult.Finished,
+        );
+      } finally {
+        if (this.active === turn) {
+          this.active = undefined;
+          this.stopped = controller.signal.aborted;
+        }
+      }
     };
-    while (await this.store.runNext(this.userId, execute)) {
+    while (
+      !this.authRejected &&
+      this.authReady() &&
+      (await this.store.runNext(this.userId, execute))
+    ) {
       // Check once more after releasing the lease for concurrent arrivals.
     }
   }
@@ -152,7 +289,10 @@ export class Assistant {
       { _id: this.userId, "lease.expiresAt": { $lte: new Date() } },
       {
         $unset: { lease: "" },
-        $set: { "execution.lastResult": Status.ExecutionResult.Error },
+        $set: {
+          "execution.lastResult": Status.ExecutionResult.Error,
+          "execution.lastEnded": Date.now(),
+        },
         $inc: { revision: 1 },
         $currentDate: { updatedAt: true },
       },
