@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { after, before, beforeEach, test } from "node:test";
+import { after, before, beforeEach, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { MongoClient } from "mongodb";
 import { MongoLoopStorage } from "../../core/src/db/mongodb/mongo-storage.ts";
@@ -289,6 +289,24 @@ test("records provider failure and recovers an abandoned lease without repeating
   assert.equal((await assistant.read()).status, "idle");
 });
 
+function fakeDevice(
+  t: TestContext,
+  devices: Devices,
+  handler: NonNullable<ReturnType<Devices["target"]>>["call"] = async () => ({
+    content: [],
+  }),
+) {
+  const dispatch = t.mock.fn(handler);
+  t.mock.method(devices, "target", () => ({
+    id: "local",
+    catalog: {
+      tools: [{ name: "list_windows", inputSchema: { type: "object" } }],
+    },
+    call: dispatch,
+  }));
+  return dispatch;
+}
+
 test("an existing thread gains device tools and screenshots reach only the next model request", async (t) => {
   provider.executeLlmRequest = async () => reply("Hello");
   await send("Hi");
@@ -304,7 +322,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
   });
   const actions: string[] = [];
   const jpeg = "/9j/AA==";
-  const view = randomUUID();
+
   connectDevice(
     address.replace("http:", "ws:") + "/api/connector",
     token,
@@ -313,19 +331,31 @@ test("an existing thread gains device tools and screenshots reach only the next 
       name: "Office Mac",
       platform: "macOS",
       driver: "cua",
-      tools: ["computer_use"],
+      catalog: {
+        tools: ["get_window_state", "click"].map((name) => ({
+          name,
+          inputSchema: { type: "object" },
+        })),
+      },
     },
     async (action) => {
-      actions.push(action.type);
-      return action.type === "inspect_window"
-        ? { width: 320, height: 240, jpeg, view, observation: "AXButton" }
-        : { ok: true };
+      actions.push(action.name);
+      return action.name === "get_window_state"
+        ? {
+            content: [
+              { type: "image", mimeType: "image/jpeg", data: jpeg },
+              { type: "text", text: "AXButton" },
+            ],
+            structuredContent: { pid: 100 },
+          }
+        : { content: [{ type: "text", text: "clicked" }] };
     },
   );
   await t.waitFor(() => assert.equal(devices.list().length, 1));
   assert.deepEqual((await http.inject("/api/devices")).json(), {
     enabled: true,
     devices: devices.list(),
+    targetId: "office",
   });
   const requests: string[] = [];
   provider.executeLlmRequest = async (prefix, input) => {
@@ -345,21 +375,14 @@ test("an existing thread gains device tools and screenshots reach only the next 
       }) as Response;
     switch (requests.length) {
       case 1:
-        return call("list_devices", {});
+        return call("get_window_state", { pid: 100, window_id: 42, query: "" });
       case 2:
-        return call("computer_use", {
-          deviceId: "office",
-          action: {
-            type: "inspect_window",
-            pid: 100,
-            window_id: 42,
-            query: "",
-          },
-        });
-      case 3:
-        return call("computer_use", {
-          deviceId: "office",
-          action: { type: "click", view, x: 10, y: 20, button: "left" },
+        return call("click", {
+          pid: 100,
+          window_id: 42,
+          x: 10,
+          y: 20,
+          button: "left",
         });
       default:
         return reply("Done");
@@ -367,13 +390,14 @@ test("an existing thread gains device tools and screenshots reach only the next 
   };
   await enabled.send({ id: randomUUID(), text: "Click on my Office Mac" });
   await enabled.stop();
-  assert.deepEqual(actions, ["inspect_window", "click"]);
-  assert.equal(requests.length, 4);
-  assert.match(requests[0], /computer_use/);
-  assert.match(requests[1], /Office Mac/);
-  assert.ok(requests[2].includes("data:image/jpeg;base64," + jpeg));
-  assert.match(requests[2], /input_image/);
-  assert.ok(!requests[3].includes(jpeg));
+  assert.deepEqual(actions, ["get_window_state", "click"]);
+  assert.equal(requests.length, 3);
+  assert.match(requests[0], /get_window_state/);
+  assert.ok(requests[1].includes("data:image/jpeg;base64," + jpeg));
+  assert.match(requests[1], /input_image/);
+  assert.match(requests[1], /structuredContent/);
+  assert.match(requests[2], /clicked/);
+  assert.ok(!requests[2].includes(jpeg));
   await enabled.send({ id: randomUUID(), text: "Thanks" });
   await enabled.stop();
   const thread = await enabled.read(true);
@@ -381,8 +405,8 @@ test("an existing thread gains device tools and screenshots reach only the next 
   assert.ok(!JSON.stringify(thread).includes(jpeg));
   assert.deepEqual(thread.setup.tools, [
     "get-time",
-    "list_devices",
-    "computer_use",
+    "get_window_state",
+    "click",
   ]);
   assert.equal(
     thread.raw!.items.filter(
@@ -395,7 +419,7 @@ test("an existing thread gains device tools and screenshots reach only the next 
 
 test("a worker restart never replays an interrupted computer action", async (t) => {
   const devices = new Devices(randomUUID());
-  const dispatch = t.mock.method(devices, "computerUse");
+  const dispatch = fakeDevice(t, devices);
   const enabled = new Assistant(store, provider, userId, devices);
   provider.executeLlmRequest = async () => reply("Ready");
   await enabled.send({ id: randomUUID(), text: "Hi" });
@@ -407,16 +431,8 @@ test("a worker restart never replays an interrupted computer action", async (t) 
         id: randomUUID(),
         type: "function_call",
         call_id: randomUUID(),
-        name: "computer_use",
-        arguments: JSON.stringify({
-          deviceId: "mac",
-          action: {
-            type: "key",
-            view: randomUUID(),
-            key: "enter",
-            modifiers: [],
-          },
-        }),
+        name: "list_windows",
+        arguments: JSON.stringify({ app: "Fixture" }),
       },
     ],
   } as Response);
@@ -464,7 +480,7 @@ test("expired access holds the queue without claiming it or calling a model", as
 
 test("restart closes an unfinished legacy computer call and preserves the queued correction", async (t) => {
   const devices = new Devices(randomUUID());
-  const dispatch = t.mock.method(devices, "computerUse");
+  const dispatch = fakeDevice(t, devices);
   const worker = new Assistant(store, provider, userId, devices, () => false);
   await worker.send({ id: randomUUID(), text: "correction" });
   const [interrupted] = provider.storageAdapter.getApiItemsFromResponse({
@@ -527,10 +543,10 @@ test(
     const worker = new Assistant(store, provider, userId, devices);
     const gate = latch();
     const acting = latch();
-    const dispatch = t.mock.method(devices, "computerUse", async () => {
+    const dispatch = fakeDevice(t, devices, async () => {
       acting.resolve();
       await gate.promise;
-      return { observation: "Test window" };
+      return { content: [{ type: "text", text: "Test window" }] };
     });
     const requests: string[] = [];
     provider.executeLlmRequest = async (_, input) => {
@@ -542,12 +558,9 @@ test(
             {
               id: randomUUID(),
               type: "function_call",
-              name: "computer_use",
+              name: "list_windows",
               call_id: "during",
-              arguments: JSON.stringify({
-                deviceId: "local",
-                action: { type: "list_windows", app: "Test" },
-              }),
+              arguments: JSON.stringify({ app: "Test" }),
             },
           ],
         } as Response;
@@ -584,15 +597,11 @@ test(
     const http = createApi(worker);
     t.after(() => http.close());
     const acting = latch();
-    const dispatch = t.mock.method(
-      devices,
-      "computerUse",
-      async (_id: string, _action: unknown, signal: AbortSignal) => {
-        acting.resolve();
-        await once(signal, "abort");
-        return { error: "Stopped during action, outcome unknown." };
-      },
-    );
+    const dispatch = fakeDevice(t, devices, async (_action, signal) => {
+      acting.resolve();
+      await once(signal!, "abort");
+      return { error: "Stopped during action, outcome unknown." };
+    });
     const requests: string[] = [];
     provider.executeLlmRequest = async (_, input) => {
       requests.push(JSON.stringify(input));
@@ -603,12 +612,9 @@ test(
             {
               id: randomUUID(),
               type: "function_call",
-              name: "computer_use",
+              name: "list_windows",
               call_id: "stop",
-              arguments: JSON.stringify({
-                deviceId: "local",
-                action: { type: "list_windows", app: "Test" },
-              }),
+              arguments: JSON.stringify({ app: "Test" }),
             },
           ],
         } as Response;

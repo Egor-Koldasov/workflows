@@ -8,8 +8,36 @@ import {
   StdioClientTransport,
   getDefaultEnvironment,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { controls, type Call } from "./mac.ts";
+import {
+  CallToolResultSchema,
+  ToolListChangedNotificationSchema,
+  McpError,
+  ErrorCode,
+} from "@modelcontextprotocol/sdk/types.js";
+import { catalog, type Catalog, type Invocation } from "./protocol.ts";
+
+export async function discover(
+  client: Pick<Client, "listTools" | "getInstructions">,
+): Promise<Catalog> {
+  const tools: Catalog["tools"] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools(
+      cursor === undefined ? {} : { cursor },
+      { timeout: 10000 },
+    );
+    for (const { name, description, inputSchema } of page.tools) {
+      tools.push({ name, description, inputSchema });
+    }
+    cursor = page.nextCursor;
+    if (cursor !== undefined) {
+      if (seen.has(cursor)) throw new Error("Repeated Cua catalog cursor");
+      seen.add(cursor);
+    }
+  } while (cursor !== undefined);
+  return catalog.parse({ instructions: client.getInstructions(), tools });
+}
 
 // Direct stdio mode lacks the AppKit run loop needed for Cua's agent cursor.
 // Own a private embedded daemon for exactly one authenticated connection.
@@ -78,13 +106,32 @@ export async function openCua() {
     env,
     stderr: "ignore",
   });
-  const call: Call = async (name, args, signal) =>
-    CallToolResultSchema.parse(
-      await client.callTool({ name, arguments: args }, undefined, {
-        signal,
-        timeout: 12000,
-      }),
-    );
+  const execute = async (invocation: Invocation, signal: AbortSignal) => {
+    try {
+      return CallToolResultSchema.parse(
+        await client.callTool(invocation, CallToolResultSchema, {
+          signal,
+          timeout: 120000,
+        }),
+      );
+    } catch (error) {
+      // Surface a protocol refusal to the model. A timeout or broken transport
+      // has an uncertain outcome and must close the session instead.
+      if (
+        error instanceof McpError &&
+        [
+          ErrorCode.MethodNotFound,
+          ErrorCode.InvalidParams,
+          ErrorCode.InvalidRequest,
+        ].includes(error.code)
+      )
+        return {
+          isError: true,
+          content: [{ type: "text", text: error.message }],
+        };
+      throw error;
+    }
+  };
   try {
     for (let i = 0; i < 100 && !stopped && !existsSync(socket); i++)
       await delay(50);
@@ -92,33 +139,16 @@ export async function openCua() {
     await client.connect(transport, { timeout: 12000 });
     if (client.getServerVersion()?.name !== "cua-driver")
       throw Error("Expected Cua Driver.");
-    const tools = await client.listTools({}, { timeout: 10000 });
-    for (const name of [
-      "get_window_state",
-      "list_apps",
-      "list_windows",
-      "get_browser_state",
-      "move_cursor",
-      "click",
-      "check_permissions",
-    ]) {
-      if (!tools.tools.some((t) => t.name === name))
-        throw Error("Unsupported Cua tools");
-    }
-    const permissions = await call(
-      "check_permissions",
-      { prompt: false, probe_direct_capture: false },
-      AbortSignal.timeout(10000),
+    // Reinitialize on a catalog change. Never rebind an in-flight call.
+    client.setNotificationHandler(
+      ToolListChangedNotificationSchema,
+      async () => {
+        await client.close();
+      },
     );
-    const p = permissions.structuredContent;
-    if (p?.accessibility !== true || p.screen_recording !== true)
-      throw Error(
-        "Cua requires Accessibility and Screen Recording for the host running the connector. Check macOS Privacy & Security, then restart.",
-      );
-    return { client, execute: controls(call, allowProfile), close };
+    return { client, catalog: await discover(client), execute, close };
   } catch (e) {
     await close();
-    if (e instanceof Error && e.message.startsWith("Cua requires")) throw e;
     throw Error(
       "Cannot start Cua Driver. Install cua-driver 0.83.0 or set CUA_DRIVER_PATH to its executable. No desktop fallback.",
     );

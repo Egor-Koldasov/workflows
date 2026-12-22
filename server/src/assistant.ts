@@ -15,7 +15,7 @@ import type {
 } from "../../core/src/providers/OpenaiAdapter.ts";
 import type { Entry, SendMessage, Thread } from "./contract.ts";
 import type { Devices } from "./devices.ts";
-import { deviceToolNames, deviceTools } from "./deviceTools.ts";
+import { deviceTools } from "./deviceTools.ts";
 
 type Provider = Pick<OpenaiAdapter, "storageAdapter" | "executeLlmRequest">;
 
@@ -113,7 +113,7 @@ export class Assistant {
         model,
         tools: [
           ...LlmLoop.baseTools().map(([definition]) => definition.name),
-          ...(this.devices ? deviceToolNames : []),
+          ...(this.devices?.target()?.catalog.tools.map((t) => t.name) ?? []),
         ],
       },
       ...(technical && { raw: { items, queue } }),
@@ -171,11 +171,14 @@ export class Assistant {
           this.devices,
           this.provider,
           controller.signal,
+          await storage.contentStorage.getApiItems<OpenaiResponsesApiItem>(
+            this.userId,
+          ),
         );
         const { signal } = controller;
         const { statusStorage, contentStorage } = storage;
         const apiProvider: Provider = {
-          storageAdapter: this.provider.storageAdapter,
+          storageAdapter: device.apiProvider.storageAdapter,
           executeLlmRequest: async (prefix, input) => {
             signal.throwIfAborted();
             // The loop snapshots input before executing tools. Read any

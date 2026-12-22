@@ -1,7 +1,11 @@
 // Public, provider-independent JSON shared by assistant clients.
-import type { Device } from "../../connector/src/protocol.ts";
+import type { DeviceInfo } from "../../connector/src/protocol.ts";
 
-export type DeviceStatus = { enabled: boolean; devices: Device[] };
+export type DeviceStatus = {
+  enabled: boolean;
+  devices: DeviceInfo[];
+  targetId?: string;
+};
 
 export type Entry =
   | { id: string; role: "user" | "assistant"; text: string; queued?: boolean }

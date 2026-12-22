@@ -1,4 +1,4 @@
-import {turnFetch} from "./turn.ts"
+import { turnFetch } from "./turn.ts";
 import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { Assistant } from "./assistant.ts";
 import { connect } from "./database.ts";
@@ -26,10 +26,12 @@ const assistant = new Assistant(
   store,
   provider,
   userId,
-  token ? new Devices(token) : undefined,
+  token
+    ? new Devices(token, undefined, process.env.CUA_DEVICE_ID?.trim())
+    : undefined,
   accessReady,
 );
-provider.client=provider.client.withOptions({fetch:turnFetch})
+provider.client = provider.client.withOptions({ fetch: turnFetch });
 const api = createApi(assistant);
 await assistant.recover();
 const recovery = setInterval(() => {

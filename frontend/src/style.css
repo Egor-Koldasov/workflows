@@ -570,6 +570,18 @@ dialog::backdrop {
   text-align: right;
   overflow-wrap: anywhere;
 }
+.catalog summary {
+  cursor: pointer;
+}
+.catalog > div {
+  display: grid;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+  margin-top: 10px;
+  text-align: left;
+  font-size: 12px;
+}
 .setup .status {
   text-transform: capitalize;
 }

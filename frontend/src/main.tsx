@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -49,6 +49,12 @@ function App() {
   const { thread, live } = useAssistant(technical);
   const status = useDevices();
   const devices = status.isError ? [] : (status.data?.devices ?? []);
+  useEffect(() => {
+    // Attaching a driver changes the available tools without a chat revision.
+    if (status.data)
+      void queryClient.invalidateQueries({ queryKey: ["assistant"] });
+  }, [status.data]);
+  const tools = thread.data?.setup.tools ?? [];
   const deviceLabel =
     devices.length === 1 ? devices[0].name : `${devices.length} devices`;
   const empty =
@@ -207,7 +213,20 @@ function App() {
                 </div>
                 <div>
                   <dt>Tools</dt>
-                  <dd>{thread.data?.setup.tools.join(", ") ?? "—"}</dd>
+                  <dd>
+                    {tools.length > 1 ? (
+                      <details className="catalog">
+                        <summary>{tools.length} available</summary>
+                        <div>
+                          {tools.map((tool) => (
+                            <code key={tool}>{tool}</code>
+                          ))}
+                        </div>
+                      </details>
+                    ) : (
+                      (tools[0] ?? "—")
+                    )}
+                  </dd>
                 </div>
                 <div>
                   <dt>Assistant</dt>
@@ -247,14 +266,18 @@ function App() {
                       </p>
                     </div>
                     <span>
-                      {device.tools
-                        .map((tool) =>
-                          tool === "computer_use" ? "Computer use" : tool,
-                        )
-                        .join(", ")}
+                      {status.data?.targetId === device.id
+                        ? `Cua · ${device.tools.length} tools`
+                        : "Standby"}
                     </span>
                   </div>
                 ))
+              )}
+              {devices.length > 0 && status.data && !status.data.targetId && (
+                <p>
+                  No active Cua device. Set CUA_DEVICE_ID on the API to the
+                  desired connected ID and restart the API.
+                </p>
               )}
               {calls.length > 0 && (
                 <>

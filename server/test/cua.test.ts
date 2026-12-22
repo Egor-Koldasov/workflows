@@ -1,366 +1,240 @@
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { controls } from "../../connector/src/mac.ts";
-import { action, device, type Action } from "../../connector/src/protocol.ts";
+import { discover, openCua } from "../../connector/src/cua.ts";
+import { type Catalog, type Invocation } from "../../connector/src/protocol.ts";
 import { OpenaiAdapter } from "../../core/src/providers/OpenaiAdapter.ts";
 import { LlmLoop } from "../../core/src/design/agent.ts";
-import { Devices } from "../src/devices.ts";
 import { deviceTools } from "../src/deviceTools.ts";
+import { Devices } from "../src/devices.ts";
 
-const native = { pid: 123, window_id: 456 };
-const inspect = { type: "inspect_window", ...native, query: "" } as const;
-const jpeg = "/9j/AA==";
-test("list_windows forwards exactly one original filter and preserves all Cua rows in order", async () => {
-  const windows = [
-    {
-      ...native,
-      app_name: "Fixture",
-      is_on_screen: false,
-      bounds: { width: 100, height: 200 },
-    },
-    {
-      pid: 72,
-      window_id: 9,
-      app_name: "Other",
-      kind: "window_sharing_indicator",
-    },
-  ];
-  for (const app of [" MiXeD Name ", "  ", "org.example.App", ""]) {
-    const calls: unknown[] = [];
-    const execute = controls(async (name, args) => {
-      calls.push({ name, args });
-      return { content: [], structuredContent: { windows } };
-    });
-    const r = await execute(
-      action.parse({ type: "list_windows", app }),
-      new AbortController().signal,
-    );
-    assert.deepEqual(calls, [
-      {
-        name: "list_windows",
-        args: { session: "Workflows", ...(app === "" ? {} : { app }) },
+const example: Catalog = {
+  instructions: "Driver initialization fixture.",
+  tools: ["test_new_tool", "another"].map((name) => ({
+    name,
+    description: "Keep all of this. " + name,
+    inputSchema: {
+      type: "object",
+      properties: {
+        app: { type: "string" },
+        nested: { anyOf: [{ type: "integer" }, { type: "null" }] },
       },
-    ]);
-    assert.ok("observation" in r);
-    assert.deepEqual(
-      r.observation.split("\n").map((line) => JSON.parse(line)),
-      windows,
-    );
-  }
-});
+      additionalProperties: false,
+    },
+  })),
+};
+process.env.ACCESS_TOKEN = "synthetic";
 
-test("list_apps is explicit, makes one call and bounds app metadata", async () => {
+test("discover follows every page with its opaque cursor and preserves exact inputs", async () => {
   const calls: unknown[] = [];
-  const apps = [
-    {
-      name: "Fixture",
-      bundle_id: "org.example.app",
-      running: true,
-      pid: 34,
-      launch_path: "private-path",
-      last_used: "private-history",
+  const result = await discover({
+    getInstructions: () => example.instructions,
+    listTools: async (params) => {
+      calls.push(params);
+      return params?.cursor
+        ? { tools: [example.tools[1]] }
+        : { tools: [example.tools[0]], nextCursor: "next /+== " };
     },
-    ...Array(1000).fill({
-      name: "Other",
-      bundle_id: "org.example.other",
-      running: false,
+  });
+  assert.deepEqual(calls, [{}, { cursor: "next /+== " }]);
+  assert.deepEqual(result, example);
+  await assert.rejects(
+    discover({
+      getInstructions: () => undefined,
+      listTools: async () => ({ tools: [], nextCursor: "same" }),
     }),
-  ];
-  const execute = controls(async (name, args) => {
-    calls.push({ name, args });
-    return { content: [], structuredContent: { apps } };
-  });
-  const r = await execute(
-    action.parse({ type: "list_apps" }),
-    new AbortController().signal,
+    /cursor/,
   );
-  assert.deepEqual(calls, [
-    { name: "list_apps", args: { session: "Workflows" } },
-  ]);
-  assert.ok("observation" in r && r.observation.length <= 16000);
-  assert.deepEqual(JSON.parse(r.observation.split("\n")[1]), [
-    "Fixture",
-    "org.example.app",
-    34,
-    true,
-  ]);
-  assert.doesNotMatch(r.observation, /private-/);
-  assert.match(r.observation, /Truncated/);
 });
 
-test("empty or refused window results trigger no retries or app lookups", async () => {
-  for (const isError of [false, true]) {
-    const calls: string[] = [];
-    const execute = controls(async (name) => {
-      calls.push(name);
-      return {
-        isError,
-        content: [{ type: "text", text: "Refused" }],
-        structuredContent: { windows: [] },
-      };
+async function assertWire(catalog: Catalog | undefined) {
+  const devices = new Devices(randomUUID());
+  if (catalog)
+    devices.target = () => ({
+      id: "test",
+      catalog,
+      call: async () => {
+        throw Error("Unexpected dispatch");
+      },
     });
-    const r = await execute(
-      { type: "list_windows", app: "Fixture" },
-      new AbortController().signal,
-    );
-    assert.deepEqual(calls, ["list_windows"]);
-    assert.deepEqual(
-      r,
-      isError
-        ? { error: "Cua Refused" }
-        : { observation: "No matching windows" },
-    );
-  }
-});
-
-function fixture() {
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
-  const control = controls(async (name, args) => {
-    calls.push({ name, args });
-    if (name === "get_window_state")
-      return {
-        structuredContent: {
-          ...native,
-          snapshot_id: "s00000001",
-          screenshot_width: 300,
-          screenshot_height: 200,
-        },
-        content: [
-          { type: "text", text: "AXButton Test" },
-          { type: "image", mimeType: "image/jpeg", data: jpeg },
-        ],
-      };
-    if (name === "browser_click")
-      return {
-        isError: true,
-        structuredContent: { code: "target_missing" },
-        content: [{ type: "text", text: "Refused" }],
-      };
-    return { content: [{ type: "text", text: "ok" }] };
-  });
-  const run = (a: Action) =>
-    control(action.parse(a), new AbortController().signal);
-  async function view(a: Action = inspect) {
-    const r = await run(a);
-    assert.ok("view" in r && r.view);
-    return r.view;
-  }
-  return { calls, run, view };
-}
-test("Cua accepts exact observed windows, consumes views and never retries into a foreground route", async () => {
-  const { calls, run, view } = fixture();
-  const id = await view();
-  const click = {
-    type: "click",
-    view: id,
-    x: 15,
-    y: 16,
-    button: "double",
-  } as const;
-  await run(click);
-  assert.deepEqual(calls.at(-1), {
-    name: "click",
-    args: {
-      session: "Workflows",
-      ...native,
-      x: 15,
-      y: 16,
-      count: 2,
-      button: "left",
-      delivery_mode: "background",
-      scope: "window",
+  const p = new OpenaiAdapter();
+  let body: {
+    input: Array<{
+      type: string;
+      tools?: unknown[];
+      content?: { text: string }[];
+    }>;
+  };
+  p.client = p.client.withOptions({
+    maxRetries: 0,
+    fetch: async (_url, opts) => {
+      body = JSON.parse(String(opts?.body));
+      return new Response(
+        'data: {"type":"response.completed","response":{"output":[]}}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
     },
   });
-  assert.ok("error" in (await run(click)));
-  assert.ok("error" in (await run({ ...click, view: await view(), x: 300 })));
-  assert.equal(calls.filter((c) => c.name === "click").length, 1);
-  await run({ type: "move", view: await view(), x: 5, y: 10 });
-  assert.deepEqual(calls.at(-1)?.args.target, { kind: "window", ...native });
-  assert.equal(calls.at(-1)?.args.scope, undefined);
-  const previous = await view();
-  await view();
-  assert.ok("error" in (await run({ ...click, view: previous })));
-  await run({
-    type: "press_element",
-    view: await view(),
-    element_token: "s00000001:2",
-  });
-  assert.equal(calls.at(-1)?.args.element_token, "s00000001:2");
-  assert.ok(
-    "error" in
-      (await run({
-        type: "set_value",
-        view: await view(),
-        element_token: "s00000002:2",
-        text: "test",
-      })),
-  );
-  await run({ type: "type", view: await view(), text: "Привет" });
-  assert.equal(calls.at(-1)?.name, "type_text");
-  await run({
-    type: "key",
-    view: await view(),
-    key: "a",
-    modifiers: ["command"],
-  });
-  assert.deepEqual(calls.at(-1)?.args.modifiers, ["cmd"]);
-  for (const { args, name } of calls.filter(
-    (c) => c.name !== "get_window_state",
-  )) {
-    assert.equal(args.delivery_mode, "background");
-    if (name !== "move_cursor") assert.equal(args.window_id, native.window_id);
-  }
-});
-test("tab actions keep independent Cua targets and refuse cross-surface or unauthorized requests", async () => {
-  const { run, view, calls } = fixture();
-  const tab = {
-    type: "inspect_tab",
-    target_id: "browser",
-    tab_id: "one",
-    query: "",
-  } as const;
-  const one = await view(tab),
-    two = await view({ ...tab, tab_id: "two" });
-  await run({
-    type: "tab_type",
-    view: one,
-    ref: "field",
-    text: "fixture",
-    replace: true,
-  });
-  assert.equal(calls.at(-1)?.args.tab_id, "one");
-  const error = await run({
-    type: "tab_click",
-    view: two,
-    ref: "link",
-    button: "left",
-  });
-  assert.match(JSON.stringify(error), /target_missing/);
-  assert.equal(calls.at(-1)?.args.tab_id, "two");
-  assert.equal(calls.at(-1)?.args.delivery_mode, "background");
-  assert.equal(calls.length, 4);
-  assert.ok("error" in (await run({ type: "prepare_browser", ...native })));
-  assert.ok(
-    "error" in
-      (await run({ type: "type", view: await view(tab), text: "test" })),
-  );
-  assert.equal(calls.length, 5);
-  for (const invalid of [
-    { type: "screenshot" },
-    { type: "click", x: 1, y: 1, button: "left" },
-    { ...inspect, delivery_mode: "foreground" },
-    { type: "run_script" },
-    { type: "tab_navigate", view: one, url: "file:///etc/passwd" },
-  ])
-    assert.equal(action.safeParse(invalid).success, false);
-  assert.equal(
-    device.safeParse({
-      id: "old",
-      name: "old",
-      platform: "macOS",
-      tools: ["computer_use"],
-    }).success,
-    false,
-  );
-});
-test("live model requests get fresh strict schemas once, including legacy and previously disabled histories", async () => {
-  process.env.ACCESS_TOKEN = "synthetic";
-  const provider = new OpenaiAdapter();
-  const devices = new Devices(randomUUID());
-  const base = LlmLoop.baseTools().map(([def]) => def);
-  const legacy = {
-    name: "computer_use",
-    description: "physical pointer",
+  const { apiProvider } = deviceTools(devices, p);
+  const legacy = [
+    "computer_use",
+    "list_devices",
+    ...(catalog?.tools.map((t) => t.name) ?? []),
+  ].map((name) => ({
+    name,
+    description: "legacy definition",
     parameters: { type: "object" },
-  };
-  for (const enabled of [true, false])
-    for (const old of [[], [legacy, legacy]]) {
-      const { apiProvider } = deviceTools(
-        enabled ? devices : undefined,
-        provider,
-      );
-      const prefix = provider.storageAdapter.buildApiItemsFromAssembledInput({
-        system: {
-          type: LlmLoop.InputPrefixType.Reset,
-          systemPrompt: ["keep me"],
-          addedToolDefinitions: [...base, ...old],
-        },
-        user: { messages: [] },
-      });
-      const previous = JSON.stringify(prefix);
-      provider.executeLlmRequest = async (p, q) => {
-        const definitions = [...p, ...q]
-          .flatMap((i) =>
-            i.providerApiData.type === "additional_tools"
-              ? i.providerApiData.tools
-              : [],
-          )
-          .filter((t) => t.type === "function");
-        assert.deepEqual(
-          definitions.map((t) => t.name).sort(),
-          enabled ? ["computer_use", "get-time", "list_devices"] : ["get-time"],
-        );
-        assert.ok(JSON.stringify(p).includes("keep me"));
-        assert.ok(!JSON.stringify(p).includes("physical pointer"));
-        if (enabled) {
-          const computer = definitions.find((t) => t.name === "computer_use")!;
-          assert.equal(computer.strict, true);
-          assert.match(
-            computer.description!,
-            /Before reporting content, use inspect_window/,
-          );
-          assert.match(JSON.stringify(computer.parameters), /list_apps/);
-          assert.match(JSON.stringify(computer.parameters), /inspect_tab/);
-          assert.match(JSON.stringify(computer.parameters), /inspect_window/);
-        }
-        return {} as Awaited<ReturnType<typeof provider.executeLlmRequest>>;
-      };
-      await apiProvider.executeLlmRequest(prefix, []);
-      assert.equal(JSON.stringify(prefix), previous);
-    }
-});
-test("one-shot observation data reaches only the next model step and interrupted actions cannot dispatch", async (t) => {
-  process.env.ACCESS_TOKEN = "fake";
-  const provider = new OpenaiAdapter();
-  const devices = new Devices(randomUUID());
-  const view = randomUUID();
-  const mock = t.mock.method(devices, "computerUse", async () => ({
-    view,
-    width: 300,
-    height: 200,
-    observation: "AXSecretFixture",
-    jpeg,
   }));
-  const { apiProvider, tools } = deviceTools(devices, provider);
-  const execute = tools[1][1].execute;
-  const params = { deviceId: "mac", action: inspect };
-  assert.match(JSON.stringify(await execute(params)), /Interrupted/);
-  assert.equal(mock.mock.callCount(), 0);
-  const seen: string[] = [];
+  for (const old of [[], legacy]) {
+    const prefix = p.storageAdapter.buildApiItemsFromAssembledInput({
+      system: {
+        type: LlmLoop.InputPrefixType.Reset,
+        systemPrompt: ["Keep this"],
+        addedToolDefinitions: [...LlmLoop.baseTools().map(([d]) => d), ...old],
+      },
+      user: { messages: [] },
+    });
+    const before = JSON.stringify(prefix);
+    await apiProvider.executeLlmRequest(prefix, []);
+    assert.equal(JSON.stringify(prefix), before);
+    const tools = body!.input.flatMap((i) => i.tools ?? []) as {
+      name: string;
+    }[];
+    assert.deepEqual(
+      tools.filter((t) => t.name !== "get-time"),
+      (catalog?.tools ?? []).map(({ name, description, inputSchema }) => ({
+        type: "function",
+        name,
+        description,
+        parameters: inputSchema,
+        strict: false,
+      })),
+    );
+    assert.equal(tools.filter((t) => t.name === "get-time").length, 1);
+    const messages = body!.input.flatMap(
+      (i) => i.content?.map((part) => part.text) ?? [],
+    );
+    assert.ok(messages.includes("Keep this"));
+    if (catalog?.instructions)
+      assert.equal(
+        messages.filter((m) => m === catalog.instructions).length,
+        1,
+      );
+  }
+}
+test("actual provider serialization preserves native instructions, schemas and names on old and new threads", async () => {
+  await assertWire(example);
+  await assertWire(undefined);
+});
+
+test(
+  "full installed Cua catalog matches the model wire payload",
+  { skip: process.env.TEST_CUA_DRIVER !== "1" },
+  async () => {
+    const d = await openCua();
+    try {
+      const raw = await d.client.listTools();
+      const all = [...raw.tools];
+      let cursor = raw.nextCursor;
+      while (cursor !== undefined) {
+        const page = await d.client.listTools({ cursor });
+        all.push(...page.tools);
+        cursor = page.nextCursor;
+      }
+      assert.ok(all.length > 0);
+      assert.deepEqual(
+        d.catalog.tools,
+        all.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          inputSchema,
+        })),
+      );
+      assert.equal(d.catalog.instructions, d.client.getInstructions());
+      await assertWire(d.catalog);
+    } finally {
+      await d.close();
+    }
+  },
+);
+
+test("native calls preserve exact arguments and per-call text, structured, error and image results", async () => {
+  const seen: Invocation[] = [];
+  const devices = new Devices(randomUUID());
+  devices.target = () => ({
+    id: "test",
+    catalog: example,
+    call: async (request) => {
+      seen.push(request);
+      return request.name === "another"
+        ? {
+            content: [{ type: "text", text: "Fixture refusal" }],
+            structuredContent: { reason: "Synthetic" },
+            isError: true,
+          }
+        : {
+            content: [
+              { type: "text", text: "Fixture content" },
+              { type: "image", mimeType: "image/png", data: "AQID" },
+              { type: "image", mimeType: "image/jpeg", data: "/9j/AA==" },
+            ],
+            structuredContent: { width: 23 },
+          };
+    },
+  });
+  const provider = new OpenaiAdapter();
+  let sent: Parameters<typeof provider.executeLlmRequest>[0] = [];
   provider.executeLlmRequest = async (p, q) => {
-    seen.push(JSON.stringify([...p, ...q]));
+    sent = [...p, ...q];
     return {} as Awaited<ReturnType<typeof provider.executeLlmRequest>>;
   };
+  const { apiProvider, tools } = deviceTools(devices, provider);
+  const args = [
+    { app: "  MiXeD  ", nested: null },
+    { session: "my session", steps: [{ args: { x: 0, flag: false } }] },
+  ];
+  const invoke = (i: number) =>
+    tools[i][1].execute(tools[i][1].paramsValidator.parse(args[i]));
+  assert.match(JSON.stringify(await invoke(0)), /Interrupted/);
+  assert.equal(seen.length, 0);
   await apiProvider.executeLlmRequest([], []);
-  const output = await execute(params);
-  const items = provider.storageAdapter.buildApiItemsFromAssembledInput({
+  const results = await Promise.all([invoke(0), invoke(1)]);
+  assert.deepEqual(
+    seen,
+    example.tools.map(({ name }, i) => ({ name, arguments: args[i] })),
+  );
+  const items = apiProvider.storageAdapter.buildApiItemsFromAssembledInput({
     system: {
       type: LlmLoop.InputPrefixType.Continuation,
-      systemPromptUpdates: [],
       addedToolDefinitions: [],
-      toolResults: [{ callId: "call", output }],
+      systemPromptUpdates: [],
+      toolResults: results
+        .map((output, i) => ({ output, callId: "call" + i }))
+        .reverse(),
     },
     user: { messages: [] },
   });
   await apiProvider.executeLlmRequest([], items);
-  await apiProvider.executeLlmRequest(items, []);
-  assert.equal(mock.mock.callCount(), 1);
-  assert.ok(
-    seen[1].includes("AXSecretFixture") &&
-      seen[1].includes(jpeg) &&
-      seen[1].includes(view),
+  const responses = sent
+    .map((i) => i.providerApiData)
+    .filter((i) => i.type === "function_call_output");
+  assert.deepEqual(
+    responses.map((i) => i.call_id),
+    ["call1", "call0"],
   );
-  assert.ok(!seen[2].includes("AXSecretFixture") && !seen[2].includes(jpeg));
-  assert.ok(!JSON.stringify(items).includes(jpeg));
+  const error = JSON.stringify(responses[0]),
+    image = JSON.stringify(responses[1]);
+  assert.match(error, /Fixture refusal/);
+  assert.match(error, /Synthetic/);
+  assert.match(error, /isError=true/);
+  assert.doesNotMatch(error, /image/);
+  assert.match(image, /data:image\/png;base64,AQID/);
+  assert.match(image, /data:image\/jpeg;base64,/);
+  assert.match(image, /Fixture content/);
+  assert.match(image, /width/);
+  await apiProvider.executeLlmRequest(items, []);
+  assert.doesNotMatch(
+    JSON.stringify([items, sent]),
+    /AQID|Fixture content|Fixture refusal/,
+  );
 });

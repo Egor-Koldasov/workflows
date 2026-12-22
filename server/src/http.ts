@@ -18,6 +18,7 @@ export function createApi(assistant: Assistant) {
     return {
       enabled: !!assistant.devices,
       devices: assistant.devices?.list() ?? [],
+      targetId: assistant.devices?.target()?.id,
     };
   });
   api.setErrorHandler((error: { statusCode?: number }, _request, reply) => {

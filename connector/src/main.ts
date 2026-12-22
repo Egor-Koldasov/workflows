@@ -11,30 +11,34 @@ if (process.platform !== "darwin")
 const { openCua } = await import("./cua.ts");
 const url = process.env.CONNECTOR_URL || "ws://127.0.0.1:3000/api/connector";
 const name = hostname().replace(/\.local$/, "");
-const mac = device.parse({
+const mac = {
   id: process.env.DEVICE_ID || name.toLowerCase().replace(/[^a-z0-9._-]/g, "-"),
   name: process.env.DEVICE_NAME || name,
   platform: "macOS",
   driver: "cua",
-  tools: ["computer_use"],
-});
+};
 
 console.log(
   `Sharing ${mac.name} (${mac.id}) with ${new URL(url).host}. Press Ctrl+C to stop.`,
 );
 let retry = 1000;
 while (true) {
-  const { client, execute, close } = await openCua();
-  const socket = connectDevice(url, token, mac, async (action, signal) => {
-    try {
-      return await execute(action, signal);
-    } catch {
-      // A canceled or timed out dispatch has an unknown outcome. Drop this
-      // session and its view handles instead of replaying the action.
-      socket.terminate();
-      return { error: "Cua connection lost. Inspect again before retrying." };
-    }
-  });
+  const { client, catalog, execute, close } = await openCua();
+  const socket = connectDevice(
+    url,
+    token,
+    device.parse({ ...mac, catalog }),
+    async (invocation, signal) => {
+      try {
+        return await execute(invocation, signal);
+      } catch {
+        // A canceled or timed out dispatch has an unknown outcome. Drop this
+        // session and its view handles instead of replaying the action.
+        socket.terminate();
+        return { error: "Cua connection lost. Inspect again before retrying." };
+      }
+    },
+  );
   client.onclose = () => socket.terminate();
   const stop = () => {
     socket.terminate();
@@ -43,7 +47,7 @@ while (true) {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   socket.on("open", () => {
-    console.log("Connected");
+    console.log("Connected with", catalog.tools.length, "Cua tools");
     retry = 1000;
   });
   socket.on("error", (error) => console.error(error.message));

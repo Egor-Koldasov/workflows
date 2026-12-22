@@ -5,7 +5,7 @@ import {
   device,
   result,
   type Device,
-  type Action,
+  type Invocation,
   type Outcome,
 } from "../../connector/src/protocol.ts";
 
@@ -21,26 +21,54 @@ export class Devices {
 
   constructor(
     private token: string,
-    private timeout = 15000,
+    private timeout = 125000,
+    private targetId?: string,
   ) {
     if (!token) throw new Error("Missing connector token");
   }
 
   list() {
-    return Array.from(this.sessions.values(), ({ info }) => info);
+    return Array.from(
+      this.sessions.values(),
+      ({ info: { catalog, ...meta } }) => ({
+        ...meta,
+        tools: catalog.tools.map((t) => t.name),
+      }),
+    );
   }
 
-  async computerUse(
-    id: string,
-    action: Action,
+  // Bind names to one socket for the entire turn. A reconnect cannot
+  // inherit an earlier tool call, even if it registers with the same ID.
+  target() {
+    const session = this.targetId
+      ? this.sessions.get(this.targetId)
+      : this.sessions.size === 1
+        ? this.sessions.values().next().value
+        : undefined;
+    if (!session) return;
+    return {
+      id: session.info.id,
+      catalog: session.info.catalog,
+      call: (invocation: Invocation, signal?: AbortSignal) =>
+        this.dispatch(session, invocation, signal),
+    };
+  }
+
+  private async dispatch(
+    session: Session,
+    invocation: Invocation,
     signal?: AbortSignal,
   ): Promise<Outcome> {
     if (signal?.aborted) return { error: "Stopped before dispatch." };
-    const session = this.sessions.get(id);
-    if (!session || session.socket.readyState !== WebSocket.OPEN)
-      return { error: "Device offline. Check list_devices." };
-    if (!session.info.tools.includes("computer_use"))
-      return { error: "Device does not support computer_use." };
+    if (
+      this.sessions.get(session.info.id) !== session ||
+      session.socket.readyState !== WebSocket.OPEN
+    )
+      return {
+        error: "Device session ended. Do not retry an uncertain action.",
+      };
+    if (!session.info.catalog.tools.some((t) => t.name === invocation.name))
+      return { error: "Unknown MCP tool." };
     if (session.pending)
       return { error: "Device busy. Send one action at a time." };
 
@@ -51,7 +79,7 @@ export class Devices {
         session.socket.terminate();
       }, this.timeout);
       // A dispatched action may already have taken effect. Disconnect the
-      // connector to stop its driver and discard the session's view handles.
+      // connector to stop its driver and invalidate the current session.
       const abort = () => {
         finish({
           error: "Stopped while the device was working. Outcome unknown.",
@@ -66,16 +94,14 @@ export class Devices {
         resolve(value);
       };
       session.pending = { id: requestId, finish };
-      session.socket.send(
-        JSON.stringify({ id: requestId, tool: "computer_use", action }),
-      );
+      session.socket.send(JSON.stringify({ id: requestId, invocation }));
     });
   }
 
   attach(api: FastifyInstance) {
     const sockets = new WebSocketServer({
       noServer: true,
-      maxPayload: 4_100_000,
+      maxPayload: 32 * 1024 * 1024,
     });
     api.server.on("upgrade", (request, socket, head) => {
       const actual = Buffer.from(request.headers.authorization ?? "");

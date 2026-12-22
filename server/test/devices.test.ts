@@ -15,19 +15,23 @@ function mac(id: string): Device {
     name: "Mac",
     platform: "macOS",
     driver: "cua",
-    tools: ["computer_use"],
+    catalog: {
+      tools: [{ name: "get_window_state", inputSchema: { type: "object" } }],
+    },
   };
 }
 const screenshot = {
-  type: "inspect_window",
-  pid: 100,
-  window_id: 42,
-  query: "",
+  name: "get_window_state",
+  arguments: {
+    pid: 100,
+    window_id: 42,
+    query: "",
+  },
 } as const;
 
-async function setup(t: TestContext, timeout = 2000) {
+async function setup(t: TestContext, timeout = 2000, targetId?: string) {
   const token = randomUUID();
-  const devices = new Devices(token, timeout);
+  const devices = new Devices(token, timeout, targetId);
   const api = Fastify();
   devices.attach(api);
   const url =
@@ -44,11 +48,13 @@ test("only authenticated connectors can register. Remote connections require TLS
   assert.throws(
     () =>
       connectDevice("ws://example.org", token, mac("a"), async () => ({
-        ok: true,
+        content: [],
       })),
     /wss/,
   );
-  const bad = connectDevice(url, "wrong", mac("a"), async () => ({ ok: true }));
+  const bad = connectDevice(url, "wrong", mac("a"), async () => ({
+    content: [],
+  }));
   const [error] = await once(bad, "error");
   assert.match(error.message, /401/);
   assert.deepEqual(devices.list(), []);
@@ -60,24 +66,33 @@ test("two Macs with the same name are independent. Duplicate IDs cannot take ove
   const add = (id: string) =>
     connectDevice(url, token, mac(id), async () => {
       seen.push(id);
-      return { ok: true };
+      return { content: [] };
     });
   const a = add("a");
+  await t.waitFor(() => assert.equal(devices.list().length, 1));
+  const first = devices.target()!;
   add("b");
   await t.waitFor(() => assert.equal(devices.list().length, 2));
+  assert.equal(devices.target(), undefined);
   const duplicate = add("a");
   assert.equal((await once(duplicate, "close"))[0], 1008);
-  assert.deepEqual(await devices.computerUse("b", screenshot), { ok: true });
-  assert.deepEqual(seen, ["b"]);
   a.close();
   await t.waitFor(() => assert.equal(devices.list().length, 1));
-  assert.match(
-    JSON.stringify(await devices.computerUse("a", screenshot)),
-    /offline/,
-  );
+  assert.deepEqual(await devices.target()!.call(screenshot), { content: [] });
   add("a");
   await t.waitFor(() => assert.equal(devices.list().length, 2));
+  assert.match(JSON.stringify(await first.call(screenshot)), /session ended/);
   assert.deepEqual(seen, ["b"]);
+});
+
+test("pinning an ID never falls back to a different Mac", async (t) => {
+  const { devices, token, url } = await setup(t, 2000, "right");
+  connectDevice(url, token, mac("left"), async () => ({ error: "wrong" }));
+  await t.waitFor(() => assert.equal(devices.list().length, 1));
+  assert.equal(devices.target(), undefined);
+  connectDevice(url, token, mac("right"), async () => ({ content: [] }));
+  await t.waitFor(() => assert.ok(devices.target()));
+  assert.deepEqual(await devices.target()!.call(screenshot), { content: [] });
 });
 
 test("mismatched replies cannot resolve a call. Disconnect releases it without retry", async (t) => {
@@ -88,12 +103,12 @@ test("mismatched replies cannot resolve a call. Disconnect releases it without r
   await once(ws, "open");
   ws.send(JSON.stringify(mac("mac")));
   await t.waitFor(() => assert.equal(devices.list().length, 1));
-  const pending = devices.computerUse("mac", screenshot);
+  const pending = devices.target()!.call(screenshot);
   await once(ws, "message");
-  ws.send(JSON.stringify({ id: randomUUID(), outcome: { ok: true } }));
+  ws.send(JSON.stringify({ id: randomUUID(), outcome: { content: [] } }));
   await delay(20);
   assert.match(
-    JSON.stringify(await devices.computerUse("mac", screenshot)),
+    JSON.stringify(await devices.target()!.call(screenshot)),
     /busy/,
   );
   ws.close();
@@ -105,7 +120,7 @@ test("a stalled device is evicted when a call times out", async (t) => {
   connectDevice(url, token, mac("mac"), () => new Promise(() => {}));
   await t.waitFor(() => assert.equal(devices.list().length, 1));
   assert.match(
-    JSON.stringify(await devices.computerUse("mac", screenshot)),
+    JSON.stringify(await devices.target()!.call(screenshot)),
     /timed out/,
   );
   await t.waitFor(() => assert.equal(devices.list().length, 0));
@@ -123,8 +138,7 @@ test("the connector rejects unrecognized actions before executing them", async (
     socket.send(
       JSON.stringify({
         id: randomUUID(),
-        tool: "computer_use",
-        action: { type: "unknown" },
+        invocation: { name: "unknown", arguments: {} },
       }),
     ),
   );
@@ -135,7 +149,7 @@ test("the connector rejects unrecognized actions before executing them", async (
     mac("a"),
     async () => {
       called = true;
-      return { ok: true };
+      return { content: [] };
     },
   );
   assert.equal((await once(ws, "close"))[0], 1008);
@@ -151,22 +165,22 @@ test("cancel aborts only the active device action and never resends after reconn
     calls++;
     await once(signal, "abort");
     aborted = true;
-    return { ok: true };
+    return { content: [] };
   });
   await t.waitFor(() => assert.equal(devices.list().length, 1));
-  const pending = devices.computerUse("worker", screenshot, controller.signal);
+  const pending = devices.target()!.call(screenshot, controller.signal);
   await t.waitFor(() => assert.equal(calls, 1));
   controller.abort();
   assert.match(JSON.stringify(await pending), /unknown/);
   await t.waitFor(() => assert.ok(aborted && devices.list().length === 0));
   connectDevice(url, token, mac("worker"), async () => {
     calls++;
-    return { ok: true };
+    return { content: [] };
   });
   await t.waitFor(() => assert.equal(devices.list().length, 1));
   assert.equal(calls, 1);
-  assert.deepEqual(await devices.computerUse("worker", screenshot), {
-    ok: true,
+  assert.deepEqual(await devices.target()!.call(screenshot), {
+    content: [],
   });
   assert.equal(calls, 2);
 });
