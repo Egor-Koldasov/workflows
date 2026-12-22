@@ -10,7 +10,7 @@ import {
   Settings2,
   X,
 } from "lucide-react";
-import { useAssistant, useDevices } from "./assistant.ts";
+import { assistantKey, user, useAssistant, useDevices } from "./assistant.ts";
 import { Conversation, ToolCall } from "./Conversation.tsx";
 import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
@@ -52,7 +52,7 @@ function App() {
   useEffect(() => {
     // Attaching a driver changes the available tools without a chat revision.
     if (status.data)
-      void queryClient.invalidateQueries({ queryKey: ["assistant"] });
+      void queryClient.invalidateQueries({ queryKey: assistantKey });
   }, [status.data]);
   const tools = thread.data?.setup.tools ?? [];
   const deviceLabel =
@@ -294,8 +294,16 @@ function App() {
     </div>
   );
 }
+if (user) document.title = "Workflows · " + user;
 createRoot(document.getElementById("root")!).render(
   <QueryClientProvider client={queryClient}>
-    <App />
+    {user === undefined ? (
+      <p role="alert">
+        Invalid user. Set one ?user=alice value with up to 64 letters, digits,
+        underscores or hyphens, starting with a letter or digit.
+      </p>
+    ) : (
+      <App />
+    )}
   </QueryClientProvider>,
 );

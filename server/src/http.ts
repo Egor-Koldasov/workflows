@@ -1,4 +1,5 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
+import { selectedUser } from "./user.ts";
 import { z } from "zod";
 import type { Assistant } from "./assistant.ts";
 
@@ -11,6 +12,14 @@ const webRtcSessionBody = z.strictObject({
 });
 
 export function createApi(assistant: Assistant) {
+  function chat(request: FastifyRequest) {
+    const user = selectedUser(
+      new URL(request.url, "http://localhost").searchParams,
+    );
+    if (user === undefined)
+      throw Object.assign(Error("Invalid user"), { statusCode: 400 });
+    return assistant.forUser(user);
+  }
   const api = Fastify({ bodyLimit: 128 * 1024 });
   assistant.devices?.attach(api);
   api.get("/api/devices", (_request, reply) => {
@@ -32,7 +41,7 @@ export function createApi(assistant: Assistant) {
     "/api/assistant",
     (request, reply) => {
       reply.header("Cache-Control", "no-store");
-      return assistant.read(request.query.view === "technical");
+      return chat(request).read(request.query.view === "technical");
     },
   );
 
@@ -43,7 +52,7 @@ export function createApi(assistant: Assistant) {
         .code(400)
         .send({ error: "Expected a message UUID and 1–16,000 characters" });
     }
-    await assistant.send(body.data);
+    await chat(request).send(body.data);
     return reply.code(202).send({ id: body.data.id });
   });
 
@@ -51,7 +60,7 @@ export function createApi(assistant: Assistant) {
     const body = z.strictObject({ activeId: z.uuid() }).safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ error: "Expected the active turn ID" });
-    return { stopped: assistant.cancel(body.data.activeId) };
+    return { stopped: chat(request).cancel(body.data.activeId) };
   });
 
   api.post("/api/webrtc-session", async (request, reply) => {

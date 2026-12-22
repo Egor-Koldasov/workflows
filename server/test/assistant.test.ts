@@ -70,7 +70,7 @@ function reply(text: string) {
   } as Response;
 }
 
-test("clients cannot choose a user or create another conversation", async () => {
+test("clients cannot set a user or thread in the message body or create another conversation", async () => {
   const empty = await api.inject("/api/assistant");
   assert.deepEqual(empty.json(), {
     entries: [],
@@ -777,5 +777,225 @@ test(
     const final = await assistant.read(true);
     assert.equal(final.raw?.queue.length, 0);
     assert.equal(final.entries.filter((e) => e.id === next).length, 1);
+  },
+);
+
+const sendFor = (user: string, text: string, id = randomUUID()) =>
+  api.inject({
+    method: "POST",
+    url: "/api/assistant/messages?user=" + user,
+    payload: { id, text },
+  });
+const stopFor = (user: string, activeId: string) =>
+  api.inject({
+    method: "POST",
+    url: "/api/assistant/stop?user=" + user,
+    payload: { activeId },
+  });
+function eventAddress() {
+  const address = events.server.address();
+  assert.ok(address && typeof address !== "string");
+  return "http://127.0.0.1:" + address.port + "/api/events";
+}
+
+test("invalid, duplicate or oversized test IDs never access the default conversation", async () => {
+  for (const user of [
+    "",
+    "%20",
+    "../alice",
+    "a%2Fb",
+    "%00",
+    "-dash",
+    "a".repeat(65),
+    "a&user=b",
+  ]) {
+    assert.equal(
+      (await api.inject("/api/assistant?user=" + user)).statusCode,
+      400,
+    );
+    assert.equal((await sendFor(user, "invalid")).statusCode, 400);
+    assert.equal((await stopFor(user, randomUUID())).statusCode, 400);
+    assert.equal((await fetch(eventAddress() + "?user=" + user)).status, 400);
+  }
+  assert.equal(
+    (await api.inject("/api/assistant?user=" + "A".repeat(64))).statusCode,
+    200,
+  );
+  assert.equal(await store.threads.countDocuments(), 0);
+});
+
+test("test URLs preserve default history, isolate technical items and deduplicate per user across restarts", async () => {
+  let calls = 0;
+  provider.executeLlmRequest = async (prefix, input) => {
+    calls++;
+    assert.equal(prefix.length, 0);
+    return reply(
+      JSON.stringify(input).includes("alice-text")
+        ? "alice-answer"
+        : "other-answer",
+    );
+  };
+  const id = randomUUID();
+  await send("default-text", id);
+  await sendFor("alice", "alice-text", id);
+  await sendFor("alice", "alice-text", id);
+  await sendFor("bob", "bob-text", id);
+  await assistant.stop();
+  assert.equal(calls, 3);
+  const restarted = new Assistant(store, provider, userId);
+  const fresh = createApi(restarted);
+  try {
+    const main = await fresh.inject("/api/assistant");
+    assert.deepEqual(
+      main.json(),
+      (await fresh.inject("/api/assistant?user=" + userId)).json(),
+    );
+    assert.match(main.body, /default-text/);
+    const alice = await fresh.inject(
+      "/api/assistant?view=technical&user=alice",
+    );
+    assert.match(alice.body, /alice-text/);
+    assert.match(alice.body, /alice-answer/);
+    assert.doesNotMatch(alice.body, /bob-text|default-text/);
+    const bob = await fresh.inject("/api/assistant?user=bob&view=technical");
+    assert.match(bob.body, /bob-text/);
+    assert.doesNotMatch(bob.body, /alice-|default-text/);
+    assert.equal(
+      (await fresh.inject("/api/assistant?user=Alice")).json().entries.length,
+      0,
+    );
+  } finally {
+    await fresh.close();
+  }
+});
+
+test(
+  "concurrent users cannot stop each other's turns or see queued corrections",
+  { timeout: 6000 },
+  async (t) => {
+    const a = latch(),
+      b = latch(),
+      release = latch();
+    let corrections = 0;
+    provider.executeLlmRequest = async (_, items) => {
+      const text = JSON.stringify(items);
+      if (text.includes("correction-A")) {
+        corrections++;
+        return reply("new turn");
+      }
+      (text.includes("start-A") ? a : b).resolve();
+      await release.promise;
+      return reply("finished");
+    };
+    await Promise.all([
+      sendFor("alpha", "start-A"),
+      sendFor("beta", "start-B"),
+    ]);
+    await Promise.all([a.promise, b.promise]);
+    const read = async (user: string) =>
+      (await api.inject("/api/assistant?view=technical&user=" + user)).json();
+    const first = await read("alpha"),
+      second = await read("beta");
+    assert.ok(
+      first.activeId && second.activeId && first.activeId !== second.activeId,
+    );
+    assert.equal((await stopFor("beta", first.activeId)).json().stopped, false);
+    await sendFor("alpha", "correction-A");
+    assert.equal((await read("alpha")).raw.queue.length, 1);
+    assert.equal((await read("beta")).raw.queue.length, 0);
+    assert.equal((await stopFor("alpha", first.activeId)).json().stopped, true);
+    await t.waitFor(() => assert.equal(corrections, 1));
+
+    assert.equal((await read("beta")).activeId, second.activeId);
+    release.resolve();
+    await assistant.stop();
+    assert.doesNotMatch(
+      JSON.stringify(await read("alpha")),
+      /finished|start-B/,
+    );
+    assert.doesNotMatch(
+      JSON.stringify(await read("beta")),
+      /correction-A|start-A/,
+    );
+  },
+);
+
+test("restart recovers queued test users without claiming unrelated or duplicate work", async () => {
+  const offline = new Assistant(
+    store,
+    provider,
+    userId,
+    undefined,
+    () => false,
+  );
+  await offline.forUser("test_1").send({ id: randomUUID(), text: "saved" });
+  const row = await store.threads.findOne({});
+  assert.ok(row);
+  await store.threads.updateOne(
+    { _id: row._id },
+    { $set: { lease: { token: "old", expiresAt: new Date(0) } } },
+  );
+  await store.threads.insertOne({ ...row, _id: "unrelated" });
+  let calls = 0;
+  provider.executeLlmRequest = async () => {
+    calls++;
+    return reply("resumed");
+  };
+  const fresh = new Assistant(store, provider, userId);
+  await Promise.all([fresh.recoverAll(), fresh.recoverAll()]);
+  await fresh.stop();
+  assert.equal(calls, 1);
+  assert.equal((await fresh.forUser("test_1").read()).status, "idle");
+  assert.equal(
+    (await store.threads.findOne({ _id: "unrelated" }))?.queue.length,
+    1,
+  );
+});
+
+test(
+  "event streams only broadcast revisions to subscribers for the same user",
+  { timeout: 6000 },
+  async (t) => {
+    async function watch(user: string) {
+      const controller = new AbortController();
+      const response = await fetch(eventAddress() + "?user=" + user, {
+        signal: controller.signal,
+      });
+      const reader = response.body!.getReader();
+      t.after(() => controller.abort());
+      const all: number[] = [];
+      const read = async () => {
+        try {
+          for (;;) {
+            const data = await reader.read();
+            if (data.done) return;
+            for (const match of new TextDecoder()
+              .decode(data.value)
+              .matchAll(/data: (\d+)/g))
+              all.push(Number(match[1]));
+          }
+        } catch (e) {
+          if (!controller.signal.aborted) throw e;
+        }
+      };
+      void read();
+      return all;
+    }
+    const a = await watch("a"),
+      a2 = await watch("a"),
+      b = await watch("b");
+    provider.executeLlmRequest = async () => reply("done");
+    await sendFor("a", "first");
+    await assistant.stop();
+    const revision = (await assistant.forUser("a").read()).revision;
+    await t.waitFor(() =>
+      assert.ok(a.includes(revision) && a2.includes(revision)),
+    );
+    assert.equal(b.length, 0);
+    const counts = [a.length, a2.length];
+    await sendFor("b", "second");
+    await assistant.stop();
+    await t.waitFor(() => assert.ok(b.includes(revision)));
+    assert.deepEqual([a.length, a2.length], counts);
   },
 );

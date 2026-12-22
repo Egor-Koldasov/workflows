@@ -1,3 +1,4 @@
+import { testPrefix, threadKey, testID } from "./user.ts";
 import { duringTurn } from "./turn.ts";
 import { randomUUID } from "node:crypto";
 import { LlmLoop } from "../../core/src/design/agent.ts";
@@ -40,6 +41,49 @@ export class Assistant {
     readonly devices?: Devices,
     private readonly authReady: () => boolean = () => true,
   ) {}
+
+  // Keep status, job sets and cancellation handles per identity. Only the
+  // root assistant owns test users. Provider and device connections are shared.
+  private tests = new Map<string, Assistant>();
+  forUser(user: string | null) {
+    const key = threadKey(user, this.userId);
+    if (key === this.userId) return this;
+    let worker = this.tests.get(key);
+    if (!worker) {
+      worker = new Assistant(
+        this.store,
+        this.provider,
+        key,
+        this.devices,
+        this.authReady,
+      );
+      this.tests.set(key, worker);
+    }
+    return worker;
+  }
+
+  async recoverAll() {
+    await this.recover();
+    // Only the reserved web test namespace participates. Leave unrelated
+    // threads alone, and resume queued work even with no browser connected.
+    const rows = await this.store.threads
+      .find(
+        {
+          _id: { $regex: "^" + testPrefix },
+          $or: [
+            { "queue.0": { $exists: true } },
+            { "lease.expiresAt": { $lte: new Date() } },
+          ],
+        },
+        { projection: { _id: 1 } },
+      )
+      .toArray();
+    for (const { _id } of rows) {
+      const user = _id.slice(testPrefix.length);
+      if (testID.test(user) && threadKey(user, this.userId) === _id)
+        await this.forUser(user).recover();
+    }
+  }
 
   // The core's leaseMainThread maps each user to the same key for life.
   async read(technical = false): Promise<Thread> {
@@ -304,6 +348,9 @@ export class Assistant {
   }
 
   async stop() {
-    await Promise.all(this.jobs);
+    await Promise.all([
+      ...this.jobs,
+      ...Array.from(this.tests.values(), (worker) => worker.stop()),
+    ]);
   }
 }

@@ -1,65 +1,88 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { MongoLoopStorage } from "../../core/src/db/mongodb/mongo-storage.ts";
+import { selectedUser, threadKey } from "./user.ts";
 
-// One revision check serves every connected client of this local user.
+// Poll only subscribed identities. Revisions and broadcasts stay per user.
 export function createEvents(
   store: MongoLoopStorage,
   userId: string,
   interval = 750,
 ) {
-  const clients = new Set<ServerResponse>();
-  let previous = 0;
+  const groups = new Map<
+    string,
+    { clients: Set<ServerResponse>; revision: number }
+  >();
   let reading = false;
-
-  function broadcast(data: string) {
-    for (const client of clients) {
-      if (!client.write(data)) client.destroy();
-    }
-  }
-
   async function poll() {
-    if (!clients.size || reading) return;
+    if (!groups.size || reading) return;
     reading = true;
     try {
-      const row = await store.threads.findOne(
-        { _id: userId },
-        { projection: { revision: 1 } },
-      );
-      const revision = row?.revision ?? 0;
-      if (revision !== previous) {
-        previous = revision;
-        broadcast(`data: ${revision}\n\n`);
+      const ids = [...groups.keys()];
+      const rows = await store.threads
+        .find({ _id: { $in: ids } }, { projection: { revision: 1 } })
+        .toArray();
+      const revisions = new Map(rows.map((r) => [r._id, r.revision]));
+      for (const id of ids) {
+        const group = groups.get(id);
+        const revision = revisions.get(id) ?? 0;
+        if (!group || group.revision === revision) continue;
+        group.revision = revision;
+        for (const client of group.clients)
+          if (!client.write("data: " + revision + "\n\n")) client.destroy();
       }
     } catch {
-      for (const client of clients) client.end();
+      for (const { clients } of groups.values())
+        for (const client of clients) client.end();
     } finally {
       reading = false;
     }
   }
-
   const server = createServer((request, response) => {
-    if (request.method !== "GET" || request.url !== "/api/events") {
+    if (
+      request.method !== "GET" ||
+      request.url?.split("?", 1)[0] !== "/api/events"
+    ) {
       response.writeHead(404).end();
       return;
     }
+    const user = selectedUser(
+      new URL(request.url, "http://localhost").searchParams,
+    );
+    if (user === undefined) {
+      response.writeHead(400).end();
+      return;
+    }
+    const id = threadKey(user, userId);
     response.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
     });
-    // The initial refresh closes the gap during an EventSource reconnect.
     response.write("retry: 2000\ndata: null\n\n");
-    clients.add(response);
-    response.on("close", () => clients.delete(response));
+    const group = groups.get(id) ?? {
+      clients: new Set<ServerResponse>(),
+      revision: 0,
+    };
+    groups.set(id, group);
+    group.clients.add(response);
+    response.on("close", () => {
+      group.clients.delete(response);
+      if (!group.clients.size) groups.delete(id);
+    });
   });
   const timer = setInterval(poll, interval);
-  const heartbeat = setInterval(() => broadcast(": keepalive\n\n"), 15000);
+  const heartbeat = setInterval(() => {
+    for (const { clients } of groups.values())
+      for (const client of clients)
+        if (!client.write(": keepalive\n\n")) client.destroy();
+  }, 15000);
   return {
     server,
     close() {
       clearInterval(timer);
       clearInterval(heartbeat);
-      for (const client of clients) client.end();
+      for (const { clients } of groups.values())
+        for (const client of clients) client.end();
       server.close();
     },
   };

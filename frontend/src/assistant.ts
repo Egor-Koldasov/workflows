@@ -1,3 +1,4 @@
+import { selectedUser } from "../../server/src/user.ts";
 import { useEffect, useState } from "react";
 import {
   keepPreviousData,
@@ -9,6 +10,18 @@ import type {
   SendMessage,
   Thread,
 } from "../../server/src/contract.ts";
+
+// The query is fixed for this page load. Never persist it in shared tab storage.
+export const user = selectedUser(new URLSearchParams(window.location.search));
+function scoped(path: string) {
+  if (user === undefined) throw Error("Invalid test user");
+  return user === null
+    ? path
+    : path +
+        (path.includes("?") ? "&" : "?") +
+        "user=" +
+        encodeURIComponent(user);
+}
 
 export function useDevices() {
   return useQuery({
@@ -23,7 +36,7 @@ export function useDevices() {
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch("/api/assistant" + url, options);
+  const response = await fetch(scoped("/api/assistant" + url), options);
   if (!response.ok) throw new Error("Request failed");
   return response.json();
 }
@@ -44,13 +57,13 @@ export function stopTurn(activeId: string) {
   });
 }
 
-export const assistantKey = ["assistant"];
+export const assistantKey = ["assistant", user];
 
 export function useAssistant(technical: boolean) {
   const client = useQueryClient();
   const [live, setLive] = useState(false);
   useEffect(() => {
-    const source = new EventSource("/api/events");
+    const source = new EventSource(scoped("/api/events"));
     source.onerror = () => setLive(false);
     source.onmessage = () => {
       setLive(true);

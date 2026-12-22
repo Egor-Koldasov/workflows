@@ -10,7 +10,11 @@ Start MongoDB locally or set `MONGODB_URI` to a reachable instance. `MONGODB_DB`
 
 Each user has one personal assistant. Both local services read `ASSISTANT_USER_ID` from the environment. It defaults to `egor`, matching the CLI. This is a local development identity. There is no login or user selector.
 
-Run `npm run dev` and open [the assistant](http://127.0.0.1:5173). Every tab resumes the same conversation, including after a restart. Try “What time is it?” and expand the tool call. The existing CLI is available with `npm run chat` and keeps its own in-memory history.
+Run `npm run dev` and open [the assistant](http://127.0.0.1:5173). The bare URL resumes the configured user’s conversation, including after a restart. Try “What time is it?” and expand the tool call. The existing CLI is available with `npm run chat` and keeps its own in-memory history.
+
+For local testing, open [Alice](http://127.0.0.1:5173/?user=alice) and [Bob](http://127.0.0.1:5173/?user=bob) in separate tabs. Each ID has one persistent conversation, queue, live updates and Stop control. Tabs with the same ID share that conversation. A matching `ASSISTANT_USER_ID` opens the original chat. Other IDs are stored under `workflows:test:<id>` so unrelated database records remain untouched. Use one case-sensitive ID with 1–64 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit. Invalid or repeated IDs are rejected.
+
+This is a testing shortcut with **no authentication**. Anyone with access can select any test user or open the default chat. All users share the model account and connected devices. Keep this app private and use synthetic data for tests.
 
 Switch between **Chat** and **JSON** in the header. The JSON view shows a separate block for each stored provider item and pending message, including developer instructions, tool definitions, calls and results. **Activity** shows the model, tools, assistant status, live sync and up to three recent tool calls.
 
@@ -135,6 +139,6 @@ Use [the JSON types](server/src/contract.ts) and proxy these paths as in [Vite](
 
 ## Boundaries
 
-This is a loopback-only app for one configured user per deployment. All clients connected to it share that user's assistant. The core can log provider errors with request context. The UI receives completed items, without token-by-token streaming.
+For the loopback API, append `?user=alice` to assistant reads, messages, Stop and `/api/events`. Use `?view=technical&user=alice` for JSON. Device discovery remains shared. The core can log provider errors with request context. The UI receives completed items, without token-by-token streaming.
 
 The conversation continues without automatic resets. For now, the loop sends the full history to the model, and each user's history and queue must fit in one MongoDB document (16 MiB). Model context limits also apply. Compaction, summarization and sub-agent threads are future work.

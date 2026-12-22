@@ -33,9 +33,11 @@ const assistant = new Assistant(
 );
 provider.client = provider.client.withOptions({ fetch: turnFetch });
 const api = createApi(assistant);
-await assistant.recover();
+await assistant.recoverAll();
 const recovery = setInterval(() => {
-  assistant.recover().catch(() => console.error("Queue recovery unavailable"));
+  assistant
+    .recoverAll()
+    .catch(() => console.error("Queue recovery unavailable"));
 }, 15000);
 
 async function close() {
