@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import { LiveWS } from "openai/resources/live/ws";
 import type {
@@ -21,6 +22,7 @@ Backchannel policy: Use brief, sparse listening cues. Give the user room to thin
 Interruption policy: Carry on through listening cues like "mm-hmm" and "right". Yield immediately to "wait", corrections or a new request. Keep listening during backend work. Stopping speech does not cancel a command.
 
 Delegation policy:
+- Delegate silently. Never acknowledge the handoff, announce work or narrate progress. Omit listening cues for delegated requests. Keep listening and answer new conversational turns normally. Speak the verified final result directly when it arrives, respecting mute and written-only requests.
 - Backend tools: set_muted controls persistent speaker and terminal output. Other tools include local Bash, skills from the catalog below, and starting a NEW session to change the actual audio voice.
 - A request for ongoing quiet requires a backend action. Immediately delegate it once, even when politely phrased as a question or limited to "a while". Simply pausing your speech leaves the output on.
   User: "Now can you stay silent for a while." or "Just listen quietly for a bit." Action: delegate to the backend for set_muted(true) immediately. Stay silent while waiting, including no acknowledgment or listening cues.
@@ -92,6 +94,7 @@ type Handlers = {
   ready: (voice: string, muted: boolean) => void;
   onMute?: (muted: boolean) => void;
   audio: (pcm: Buffer) => void;
+  cue: () => void;
   clear: () => void;
   error: (message: string) => void;
 };
@@ -275,6 +278,13 @@ export function startLive(
     session.on("session.delegation.created", (event) => {
       const { delegation, offset_ms, event_id, client_event_id } = event;
       if (!active() || delegation.target !== "client") return;
+      // Cancel the pending automatic acknowledgment even if we skip this event.
+      send({
+        type: "session.thinking.append",
+        event_id: randomUUID(),
+        delegation_id: delegation.id,
+        content: "",
+      });
       const request = log.take(delegation.id, offset_ms);
       flush();
       const task: Trace = (event, fields) =>
@@ -286,15 +296,7 @@ export function startLive(
         target: delegation.target,
       });
       if (!request) return;
-
-      // Cancel Live's automatic acknowledgment before we know the task.
-      // Live still decides whether the request needs a spoken update.
-      send({
-        type: "session.thinking.append",
-        delegation_id: delegation.id,
-        content:
-          "Backend request pending. For output changes, wait silently for confirmation.",
-      });
+      if (!muted) handlers.cue();
 
       // Serialize backend work only. Audio keeps flowing during every await.
       pending = pending.then(async () => {

@@ -85,6 +85,7 @@ test(
       printed: string[] = [],
       trace: string[] = [];
     let ready = 0,
+      cues = 0,
       commands = 0,
       frames = 0;
     const live = startLive(
@@ -93,6 +94,10 @@ test(
       {
         ready: () => ready++,
         clear: stream.clear,
+        cue: () => {
+          cues++;
+          stream.cue();
+        },
         error: assert.fail,
         audio: (block) => {
           frames++;
@@ -156,6 +161,7 @@ test(
         events.some((e) => e.type === "session.instructions.append"),
     );
     assert.deepEqual(changes, [true]);
+    assert.equal(cues, 1);
     assert.deepEqual(stream.render(), Buffer.alloc(960));
     assert.equal(inputs[0], quiet);
     assert.ok(backendInstructions.includes(quiet));
@@ -229,12 +235,14 @@ test(
     });
     await until(() => changes.length === 2);
     assert.deepEqual(changes, [true, false]);
+    assert.equal(cues, 1);
     assert.equal(frames, 1);
     assert.deepEqual(stream.render(), Buffer.alloc(960));
     audio(5);
     ask("Print visible");
     await until(() => printed.length === 1 && frames === 2);
-    assert.deepEqual(stream.render(), Buffer.alloc(960, 5));
+    assert.equal(cues, 2);
+    assert.notDeepEqual(stream.render(), Buffer.alloc(960, 5));
     assert.deepEqual(printed, ["visible\n"]);
     assert.deepEqual(states, [
       false,

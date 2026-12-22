@@ -41,6 +41,7 @@ const live = startLive(new OpenAI(), voice || "marin", {
     void listen();
   },
   audio: stream.append,
+  cue: stream.cue,
   clear: stream.clear,
   error: stop,
 });

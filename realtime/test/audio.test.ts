@@ -64,3 +64,28 @@ test("delayed speaker echo is attenuated while an independent mic signal passes"
   assert.ok(residual < echo * 0.05);
   assert.ok(transmitted > local * 0.3);
 });
+
+test("local cue mixes softly over four frames without delaying speech or surviving clear", async (t) => {
+  const stream = await createAudio();
+  t.after(() => stream.close());
+  const silence = Buffer.alloc(960);
+  stream.cue();
+  const tone = Buffer.concat(Array.from({ length: 4 }, () => stream.render()));
+  const samples = new Int16Array(tone.buffer, tone.byteOffset, tone.length / 2);
+  assert.ok(Math.max(...samples) > 900 && Math.max(...samples) <= 1000);
+  assert.ok(Math.min(...samples) >= -1000);
+  assert.equal(samples[0], 0);
+  assert.equal(samples.at(-1), 0);
+  assert.deepEqual(stream.render(), silence);
+  stream.cue();
+  const speech = Buffer.from(new Int16Array(samples.length).fill(32500).buffer);
+  stream.append(speech);
+  const mix = Buffer.concat(Array.from({ length: 4 }, () => stream.render()));
+  for (let i = 0; i < samples.length; i++)
+    assert.equal(mix.readInt16LE(i * 2), Math.min(32767, 32500 + samples[i]));
+  assert.deepEqual(stream.render(), silence);
+  stream.cue();
+  stream.render();
+  stream.clear();
+  assert.deepEqual(stream.render(), silence);
+});

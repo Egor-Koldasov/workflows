@@ -77,7 +77,9 @@ test(
       type: string;
       session?: { model: string; audio: { output: { voice: string } } };
     }[] = [];
-    const pending: string[] = [];
+    const canceled: string[] = [];
+    const ids = new Set<string>();
+    let cues = 0;
     const printed: string[] = [];
     const audio: string[] = [];
     const voices: string[] = [];
@@ -90,11 +92,10 @@ test(
     server.on("connection", (ws) =>
       ws.on("message", (raw) => {
         const e = JSON.parse(raw.toString());
-        if (
-          e.type === "session.thinking.append" &&
-          e.content.startsWith("Backend request pending.")
-        ) {
-          pending.push(e.delegation_id);
+        if (e.type === "session.thinking.append" && e.content === "") {
+          assert.ok(e.event_id && !ids.has(e.event_id));
+          ids.add(e.event_id);
+          canceled.push(e.delegation_id);
           return;
         }
         events.push(e);
@@ -123,6 +124,7 @@ test(
         trace: trace.write,
         ready: (v) => voices.push(v),
         audio: (b) => audio.push(b.toString()),
+        cue: () => cues++,
         clear: () => clears++,
         error: assert.fail,
       },
@@ -158,11 +160,24 @@ test(
     assert.equal(events[0].session?.audio.output.voice, "echo");
     const [ws] = server.clients;
     const send = (event: object) => ws.send(JSON.stringify(event));
-    send(speech(0, "run echo pineapple"));
+
+    send({
+      type: "session.output_audio.delta",
+      delta: Buffer.from("hi").toString("base64"),
+    });
+    await until(() => audio.length === 1);
+    assert.equal(cues, 0);
+    audio.length = 0;
+    send(task("empty", 0));
+    await until(() => canceled.length === 1);
+    assert.equal(cues, 0);
+    assert.equal(jobs, 0);
+    send(speech(10, "run echo pineapple"));
     send(task("one", 200));
     send(task("one", 200));
     send(task("repeat", 400));
-    await until(() => jobs === 1);
+    await until(() => jobs === 1 && canceled.length === 4);
+    assert.equal(cues, 1);
     live.append(Buffer.from("mic"));
     send(speech(600, "right"));
     send({
@@ -179,6 +194,10 @@ test(
       delegation_id: "one",
       content: "done",
     });
+    send({
+      type: "session.output_audio.delta",
+      delta: Buffer.from("done").toString("base64"),
+    });
     send({ ...speech(1000, "Done."), type: "session.output_transcript.delta" });
     send(speech(4000, "Print in terminal"));
     send(task("print", 4000));
@@ -194,9 +213,19 @@ test(
     send(task("two", 6000));
     await until(() => voices.length === 2);
     assert.deepEqual(voices, ["echo", "cedar"]);
-    assert.deepEqual(audio, ["playing"]);
+    assert.deepEqual(audio, ["playing", "done"]);
     assert.equal(jobs, 4);
-    assert.deepEqual(pending, ["one", "print", "failure", "two"]);
+    assert.equal(cues, 4);
+    assert.deepEqual(canceled, [
+      "empty",
+      "one",
+      "one",
+      "repeat",
+      "print",
+      "print",
+      "failure",
+      "two",
+    ]);
     assert.equal(clears, 1);
     live.close();
     await until(() => server.clients.size === 0);
@@ -212,6 +241,10 @@ test(
       .split("\n")
       .map((line) => JSON.parse(line));
     const connect = rows.find((r) => r.event === "live.connect");
+    const first = rows.filter((r) => r.delegation === "one");
+    assert.equal(first[0].event, "live.update");
+    assert.equal(first[0].content, "");
+    assert.ok(first.findIndex((r) => r.event === "backend.input") > 0);
     assert.deepEqual(
       connect.request,
       events.find((e) => e.type === "session.start"),

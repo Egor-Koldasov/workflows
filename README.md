@@ -43,9 +43,11 @@ Edit `SYSTEM_INSTRUCTIONS` in [live.ts](realtime/src/live.ts) to adjust delivery
 
 [GPT-Live 1.1](https://developers.openai.com/api/docs/models/gpt-live-1.1) handles conversation. OpenAI bills the voice session by duration, including quiet time. When Live [delegates](https://developers.openai.com/api/docs/guides/live-delegation), the CLI sends the latest user speech, recent timestamped transcript context and the previous backend summary to the model configured in [backend.ts](realtime/src/backend.ts) via Responses. Backend calls are billed separately. Both use `store: false`. The CLI keeps its working context in memory and writes local traces as described below.
 
+A soft local tone plays once when the CLI accepts a new backend request, unless output is muted. Every client delegation immediately cancels pending automatic acknowledgments, including skipped requests. Live may still speak independently or have audio already in flight. Verified spoken results continue normally.
+
 Try “Run echo pineapple and tell me the result.” The [backend](realtime/src/backend.ts) selects voice changes or runs up to six Bash commands per delegated request. Each command starts a fresh noninteractive shell in the repository root. Only delegated work uses the backend. Requests run in order while audio continues.
 
-Try “Print a three-line answer in the terminal only.” The backend calls `echo_text` to write literal text to stdout once, adding a final newline if needed. Status messages go to stderr. The CLI sends Live a silent completion notice and keeps the printed text out of the spoken reply. Live can still acknowledge the request.
+Try “Print a three-line answer in the terminal only.” The backend calls `echo_text` to write literal text to stdout once, adding a final newline if needed. Status messages go to stderr. The CLI sends Live a silent completion notice and keeps the printed text out of the spoken reply.
 
 ### Local skills
 

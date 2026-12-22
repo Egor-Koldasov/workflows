@@ -10,6 +10,12 @@ export const audio = {
 
 const bytesPerMs = (audio.sampleRate * 2) / 1000;
 const blockSize = bytesPerMs * audio.bufferSize;
+// Soft 80 ms bell with a smooth attack and release, about -30 dB peak.
+const cueLength = (80 * bytesPerMs) / 2;
+const tone = Int16Array.from({ length: cueLength }, (_, i) => {
+  const envelope = Math.sin((Math.PI * i) / (cueLength - 1)) ** 2;
+  return 1000 * envelope * Math.sin((2 * Math.PI * 740 * i) / audio.sampleRate);
+});
 const rates = {
   sampleRateIn: audio.sampleRate,
   sampleRateOut: audio.sampleRate,
@@ -30,6 +36,8 @@ export async function createAudio() {
   const echo = new AEC3(48000, 1, 1);
   const queue: Buffer[] = [];
   let queued = 0;
+  let cues = 0;
+  let position = 0;
   // Live streams speech and silence in order. Bound playout lag after network
   // stalls without interpreting overlapping user speech as a cancellation.
   const limit = 400 * bytesPerMs;
@@ -47,9 +55,14 @@ export async function createAudio() {
       }
     },
 
+    cue() {
+      cues++;
+    },
+
     clear() {
       queue.length = 0;
       queued = 0;
+      cues = position = 0;
     },
 
     // Feed the canceller what goes to the device, including silence between turns.
@@ -64,6 +77,15 @@ export async function createAudio() {
         else queue[0] = head.subarray(n);
       }
       queued -= filled;
+      // Mix locally without delaying Live's timeline or bypassing the AEC reference.
+      for (let i = 0; cues && i < block.length; i += 2) {
+        const mixed = block.readInt16LE(i) + tone[position++];
+        block.writeInt16LE(Math.max(-32768, Math.min(32767, mixed)), i);
+        if (position === tone.length) {
+          position = 0;
+          cues--;
+        }
+      }
       echo.analyze(mono(block), rates);
       return block;
     },
