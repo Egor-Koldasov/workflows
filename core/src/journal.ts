@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { MongoServerError, type Db, type Collection } from "mongodb";
+import {
+  MongoNetworkError,
+  MongoServerSelectionError,
+  MongoServerError,
+  MongoError,
+  type Db,
+  type Collection,
+} from "mongodb";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Prompt, Usage } from "./model.ts";
 import { clean, event, timed } from "./telemetry.ts";
 
@@ -33,7 +41,45 @@ type Chunk = {
   count: number;
   bytes: Buffer;
 };
-const until = () => new Date(Date.now() + 45000);
+// Use the database clock both to acquire a lease and to fence late writes.
+const deadline = { $add: ["$$NOW", 45_000] };
+const expired = { $expr: { $lte: ["$lease.until", "$$NOW"] } };
+const fence = (owner: string, turn: string) => ({
+  _id: owner,
+  "lease.turn": turn,
+  $expr: { $gt: ["$lease.until", "$$NOW"] },
+});
+const runnable = { "queue.0": { $exists: true }, paused: { $ne: true } };
+
+// For idempotent initialization and fenced release only. Never retry a turn.
+export async function retryDatabase<T>(
+  operation: string,
+  run: () => Promise<T>,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        attempt >= 6 ||
+        !(
+          error instanceof MongoNetworkError ||
+          error instanceof MongoServerSelectionError ||
+          (error instanceof MongoError &&
+            error.hasErrorLabel("RetryableWriteError"))
+        )
+      )
+        throw error;
+      const ms = 500 * 2 ** attempt;
+      event("workflows.mongo.retry", "Retrying database operation", {
+        operation,
+        attempt: attempt + 1,
+        ms,
+      });
+      await delay(ms);
+    }
+  }
+}
 
 // Immutable payload chunks come first. A single fenced write publishes the
 // record and acknowledges its queued inputs. Orphan chunks are never read.
@@ -45,9 +91,11 @@ export class Journal {
     this.chunks = db.collection("agent_entries");
   }
   async init() {
-    await this.chunks.createIndex(
-      { owner: 1, record: 1, index: 1 },
-      { unique: true },
+    await retryDatabase("createIndex", () =>
+      this.chunks.createIndex(
+        { owner: 1, record: 1, index: 1 },
+        { unique: true },
+      ),
     );
   }
   async enqueue(owner: string, raw: Input) {
@@ -67,9 +115,41 @@ export class Journal {
     }
     event("workflows.queue.received", "Message received", { owner, input });
   }
-  async pending() {
-    const recovered = await this.heads.updateMany(
-      { "lease.until": { $lte: new Date() } },
+  // One projected startup cursor, including leases left by a previous process.
+  discover() {
+    return this.heads.find(
+      { $or: [runnable, { lease: { $exists: true } }] },
+      {
+        projection: { _id: 1 },
+        batchSize: 64,
+      },
+    );
+  }
+  // A missed claim may mean another worker is alive, or a send raced the claim.
+  work(owner: string) {
+    return this.heads.findOne<{
+      turn?: string;
+      waitMs?: number;
+      queued: boolean;
+    }>(
+      { _id: owner, $or: [runnable, { lease: { $exists: true } }] },
+      {
+        projection: {
+          turn: "$lease.turn",
+          waitMs: { $subtract: ["$lease.until", "$$NOW"] },
+          queued: {
+            $and: [
+              { $gt: [{ $size: "$queue" }, 0] },
+              { $ne: ["$paused", true] },
+            ],
+          },
+        },
+      },
+    );
+  }
+  async interrupt(owner: string, turn: string) {
+    const result = await this.heads.updateOne(
+      { _id: owner, "lease.turn": turn, ...expired },
       {
         $unset: { lease: "" },
         $inc: { revision: 1 },
@@ -79,47 +159,50 @@ export class Journal {
         },
       },
     );
-    const ids = await this.heads.distinct("_id", {
-      "queue.0": { $exists: true },
-      lease: { $exists: false },
-      paused: { $ne: true },
-    });
-    event("workflows.queue.scan", "Queue recovery check", {
-      recovered: recovered.modifiedCount,
-      ids,
-    });
-    return ids;
+    if (result.matchedCount)
+      event(
+        "workflows.queue.interrupted",
+        "Expired worker marked interrupted",
+        { owner, turn },
+      );
+    return !!result.matchedCount;
   }
   async claim(owner: string, turn: string) {
-    return this.heads.findOneAndUpdate(
+    const head = await this.heads.findOneAndUpdate(
       {
         _id: owner,
-        "queue.0": { $exists: true },
-        lease: { $exists: false },
-        paused: { $ne: true },
+        ...runnable,
+        $or: [{ lease: { $exists: false } }, expired],
       },
-      {
-        $set: { lease: { turn, until: until() }, status: "running" },
-        $unset: { problem: "" },
-        $inc: { revision: 1 },
-      },
+      [
+        {
+          $set: {
+            lease: { turn: { $literal: turn }, until: deadline },
+            status: "running",
+            revision: { $add: ["$revision", 1] },
+          },
+        },
+        { $unset: "problem" },
+      ],
       { returnDocument: "after" },
     );
+    if (head)
+      event("workflows.queue.claim", "Claimed queued work", {
+        owner,
+        turn,
+        until: head.lease?.until.toISOString(),
+      });
+    return head;
   }
   async owned(owner: string, turn: string) {
-    const head = await this.heads.findOne({
-      _id: owner,
-      "lease.turn": turn,
-      "lease.until": { $gt: new Date() },
-    });
+    const head = await this.heads.findOne(fence(owner, turn));
     if (!head) throw Error("Lease lost");
     return head;
   }
   async renew(owner: string, turn: string) {
-    const result = await this.heads.updateOne(
-      { _id: owner, "lease.turn": turn, "lease.until": { $gt: new Date() } },
-      { $set: { "lease.until": until() } },
-    );
+    const result = await this.heads.updateOne(fence(owner, turn), [
+      { $set: { "lease.until": deadline } },
+    ]);
     if (!result.matchedCount) throw Error("Lease lost");
   }
   async release(
@@ -130,22 +213,19 @@ export class Journal {
     restore: Input[] = [],
     paused = false,
   ) {
-    const update = await this.heads.updateOne(
-      { _id: owner, "lease.turn": turn },
-      {
-        $unset: { lease: "" },
-        $inc: { revision: 1 },
-        $set: { status, paused, ...(problem && { problem }) },
-        ...(restore.length && {
-          $push: {
-            queue: {
-              $each: restore.map((input) => ({ ...input, submitted: true })),
-              $position: 0,
-            },
+    const update = await this.heads.updateOne(fence(owner, turn), {
+      $unset: { lease: "" },
+      $inc: { revision: 1 },
+      $set: { status, paused, ...(problem && { problem }) },
+      ...(restore.length && {
+        $push: {
+          queue: {
+            $each: restore.map((input) => ({ ...input, submitted: true })),
+            $position: 0,
           },
-        }),
-      },
-    );
+        },
+      }),
+    });
     event("workflows.queue.release", "Worker released", {
       owner,
       turn,
@@ -154,6 +234,7 @@ export class Journal {
       restored: restore.length,
       matched: update.matchedCount,
     });
+    if (!update.matchedCount) throw Error("Lease lost");
   }
   async append(
     owner: string,
@@ -187,18 +268,11 @@ export class Journal {
           })),
         );
         const ids = entry.inputs?.map((i) => i.id) ?? [];
-        const update = await this.heads.updateOne(
-          {
-            _id: owner,
-            "lease.turn": turn,
-            "lease.until": { $gt: new Date() },
-          },
-          {
-            $push: { log: record.id },
-            $inc: { revision: 1 },
-            ...(ids.length && { $pull: { queue: { id: { $in: ids } } } }),
-          },
-        );
+        const update = await this.heads.updateOne(fence(owner, turn), {
+          $push: { log: record.id },
+          $inc: { revision: 1 },
+          ...(ids.length && { $pull: { queue: { id: { $in: ids } } } }),
+        });
         if (!update.matchedCount) throw Error("Lease lost");
         event("workflows.history.append", "Published history entry", {
           owner,

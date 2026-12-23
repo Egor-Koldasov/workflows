@@ -103,7 +103,11 @@ Set the same random `CONNECTOR_TOKEN` in the API and trusted connector environme
 
 ## Follow a turn
 
-Send a correction while the model or tools are busy. Inputs persist immediately and enter the next model step after the current batch. Stop aborts the current stream or dispatch. It cannot undo work. An interrupted action has an uncertain outcome. Check before repeating it. The API recovers expired worker leases and picks up pending messages every 15 seconds. It never replays the previous dispatch. After an error before input admission, resolve the problem and send a follow-up to resume. Use a single API process for live updates and cancellation.
+Send a correction while the model or tools are busy. Inputs persist immediately and enter the next model step after the current batch. Stop aborts the current stream or dispatch. It cannot undo work. An interrupted action has an uncertain outcome. Check before repeating it. Use one API process for live updates and cancellation.
+
+Each send wakes its chat. A single MongoDB operation claims queued, unpaused work when the lease is absent or its deadline has passed. MongoDB supplies the clock. Workers renew a 45-second lease every 12 seconds. Publishing history, renewing and releasing all require the same unexpired turn.
+
+At startup the API reads just the IDs of queued or leased sessions in batches. It sets a timer for each outstanding lease and checks that session again at expiry. An abandoned turn with no runnable work is marked interrupted. The worker never automatically repeats an uncertain tool action. Temporary database failures use backoff. The separate 15-second authorization check wakes known blocked chats when access returns. Idle sessions are never polled. After a permanent error, correct the problem and send a follow-up to resume. Use the API for submissions. Direct database inserts do not signal the worker.
 
 - **Chat** shows streaming text, the queue and tools. **JSON** shows durable records including prompt and catalog changes, tool inputs and results, checkpoints and pending input. Provider-encrypted continuation data is hidden. **Activity** shows current status.
 - Edit [prompt.md](core/prompt.md) to append a diff and the full new instructions at the next step. Add `core/skills/<name>/SKILL.md` with matching YAML `name` and a short `description`. The model sees the catalog first and uses `load_skill` for the body.

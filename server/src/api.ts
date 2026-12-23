@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MongoClient } from "mongodb";
+import { retryDatabase } from "../../core/src/journal.ts";
 import { Authorization } from "./auth.ts";
 import {
   startTelemetry,
@@ -68,7 +69,7 @@ async function start() {
   await timed(
     "workflows.mongo.connect",
     { "db.namespace": db.databaseName },
-    () => client.connect(),
+    () => retryDatabase("connect", () => client.connect()),
   );
   const budget = Number(process.env.WORKFLOWS_CONTEXT_TOKENS || 100000);
   if (!Number.isSafeInteger(budget) || budget < 1024)
@@ -94,12 +95,11 @@ async function start() {
     "Workflows API http://127.0.0.1:3000",
     engine.ready() ? "" : "Model access unavailable",
   );
-  const scan = () =>
-    timed("workflows.queue.recover", {}, async () => {
-      await auth.prepare();
-      await engine.recover();
-    }).catch(() => console.error("Workflows queue recovery failed"));
-  const timer = setInterval(scan, 15000);
+  const renew = () =>
+    timed("workflows.auth.check", {}, () => engine.refreshAccess()).catch(() =>
+      console.error("Workflows authorization check failed"),
+    );
+  const timer = setInterval(renew, 15000);
   const close = async () => {
     clearInterval(timer);
     event("workflows.service.stop", "API stopping");
@@ -110,7 +110,7 @@ async function start() {
   };
   process.once("SIGTERM", close);
   process.once("SIGINT", close);
-  await scan();
+  await Promise.all([renew(), engine.recover()]);
 }
 start().catch(async (error) => {
   event("workflows.service.failed", "Startup failed", { error: error.message });

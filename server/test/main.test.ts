@@ -6,7 +6,7 @@ import { test, after, beforeEach, type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { MongoClient } from "mongodb";
+import { MongoClient, MongoNetworkError } from "mongodb";
 import { fileURLToPath } from "node:url";
 import { testMongo } from "./mongo.ts";
 import { createApi } from "../src/http.ts";
@@ -545,14 +545,16 @@ test("renewal outage after a tool resumes from its result once, with no duplicat
     (await app.inject("/api/assistant")).json().problem,
     /retrying/i,
   );
-  await engine.recover();
+  await engine.refreshAccess();
   await engine.idle(owner);
   assert.equal(calls, 2);
   assert.equal(grants, 1);
   clock += 16000;
-  await Promise.all([engine.recover(), engine.send(owner, msg)]);
+  await engine.refreshAccess();
   await engine.idle(owner);
-  await engine.recover();
+  assert.equal(calls, 3);
+  assert.equal((await head())?.queue.length, 0);
+  await engine.send(owner, msg);
   await engine.idle(owner);
   const done = (await head())!;
   assert.equal(done.status, "idle");
@@ -604,4 +606,254 @@ test("graceful shutdown during pre-dispatch auth keeps one wake without duplicat
   await resumed.engine.recover();
   await resumed.engine.idle(owner);
   assert.equal(calls, 1);
+});
+
+test("one Mongo claim wins with no lease or an expired lease, and stale owners cannot publish", async () => {
+  const store = new Journal(db);
+  await store.init();
+  const input = queue();
+  await store.enqueue(owner, input);
+  async function race() {
+    const attempts = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        new Journal(db).claim(owner, randomUUID()),
+      ),
+    );
+    const winners = attempts.filter((h) => h !== null);
+    assert.equal(winners.length, 1);
+    return winners[0];
+  }
+  const initial = await race();
+  const stale = initial.lease!.turn;
+  assert.equal(await store.claim(owner, "early"), null);
+  await store.renew(owner, stale);
+  await store.heads.updateOne({ _id: owner }, [
+    { $set: { "lease.until": "$$NOW" } },
+  ]);
+  await assert.rejects(store.release(owner, stale, "idle"), /Lease lost/);
+  await assert.rejects(store.renew(owner, stale), /Lease lost/);
+  const winner = await race();
+  assert.equal(winner.revision, initial.revision + 1);
+  assert.equal(winner.status, "running");
+  await assert.rejects(
+    store.append(owner, stale, {
+      kind: "input",
+      inputs: [input],
+      messages: [user(input.text)],
+    }),
+    /Lease lost/,
+  );
+  await assert.rejects(
+    store.release(owner, stale, "stopped", "stale", [queue()], true),
+    /Lease lost/,
+  );
+  await assert.rejects(store.owned(owner, stale), /Lease lost/);
+  assert.equal(await store.interrupt(owner, stale), false);
+  assert.deepEqual(await store.owned(owner, winner.lease!.turn), winner);
+});
+
+test("startup tracks future leases, follows renewal and marks abandoned empty and paused turns interrupted", async (t) => {
+  let calls = 0;
+  const { engine } = await boot(t, async () => {
+    calls++;
+    return answer("ok");
+  });
+  const store = engine.options.store;
+  const queued = "test:pending",
+    empty = "test:empty",
+    paused = "test:paused";
+  for (const key of [queued, empty, paused]) {
+    const input = queue();
+    await store.enqueue(key, input);
+    await store.claim(key, "old");
+    if (key === empty)
+      await store.append(key, "old", {
+        kind: "input",
+        inputs: [input],
+        messages: [user("previous")],
+      });
+    await store.heads.updateOne({ _id: key }, [
+      {
+        $set: {
+          "lease.until": { $add: ["$$NOW", 350] },
+          paused: key === paused,
+        },
+      },
+    ]);
+  }
+  await engine.recover();
+  await Promise.all([queued, empty, paused].map((key) => engine.idle(key)));
+  assert.equal(calls, 0);
+  await store.heads.updateOne({ _id: queued }, [
+    { $set: { "lease.until": { $add: ["$$NOW", 900] } } },
+  ]);
+  await t.waitFor(async () =>
+    assert.equal((await store.heads.findOne({ _id: empty }))?.status, "failed"),
+  );
+  assert.equal(calls, 0);
+  await t.waitFor(() => assert.equal(calls, 1));
+  await engine.idle(queued);
+  const abandoned = await store.heads.findOne({ _id: empty });
+  assert.match(abandoned!.problem!, /Interrupted/);
+  assert.equal(abandoned?.lease, undefined);
+  assert.equal((await store.heads.findOne({ _id: queued }))?.queue.length, 0);
+  const stopped = await store.heads.findOne({ _id: paused });
+  assert.equal(stopped?.paused, true);
+  assert.equal(stopped?.queue.length, 1);
+  assert.equal(await store.claim(paused, "forbidden"), null);
+});
+
+test("a send racing the last empty read wakes once, without polling", async (t) => {
+  let calls = 0;
+  const { engine } = await boot(t, async () => answer(String(++calls)));
+  const store = engine.options.store;
+  const work = store.work.bind(store);
+  const late = queue();
+  let sent = false;
+  t.mock.method(store, "work", async (id: string) => {
+    const state = await work(id);
+    if (!state && !sent) {
+      sent = true;
+      await engine.send(id, late);
+      await engine.send(id, late);
+    }
+    return state;
+  });
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  assert.equal(calls, 2);
+  assert.equal((await store.heads.findOne({ _id: owner }))?.queue.length, 0);
+});
+
+test("startup discovery, claim and pre-admission DB failures retry without another send", async (t) => {
+  let calls = 0;
+  const { engine } = await boot(t, async () => answer(String(++calls)));
+  const store = engine.options.store;
+  await store.enqueue(owner, queue());
+  const fail = () => {
+    throw new MongoNetworkError("synthetic outage");
+  };
+  const discover = store.discover.bind(store);
+  let discoveries = 0;
+  t.mock.method(store, "discover", () =>
+    ++discoveries === 1 ? fail() : discover(),
+  );
+  t.mock.method(store, "claim", fail, { times: 1 });
+  t.mock.method(store, "load", fail, { times: 1 });
+  await engine.recover();
+  await t.waitFor(() => assert.equal(calls, 1), { timeout: 6000 });
+  await engine.idle(owner);
+  assert.equal(discoveries, 2);
+  const head = await store.heads.findOne({ _id: owner });
+  assert.equal(head?.status, "idle");
+  assert.equal(head?.queue.length, 0);
+});
+
+test("idle auth ticks do no session operations and only wake known blocked queues", async (t) => {
+  let ready = false,
+    calls = 0;
+  const { engine } = await boot(
+    t,
+    async () => answer(String(++calls)),
+    100000,
+    () => ready,
+  );
+  const store = engine.options.store;
+  const discovery = t.mock.method(store, "discover");
+  const claim = t.mock.method(store, "claim");
+  const work = t.mock.method(store, "work");
+  const update = t.mock.method(store.heads, "updateMany");
+  await engine.recover();
+  const ticks = async () => {
+    for (let i = 0; i < 10; i++) await engine.refreshAccess();
+  };
+  await ticks();
+  assert.equal(claim.mock.callCount(), 0);
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  await ticks();
+  assert.equal(work.mock.callCount(), 1);
+  assert.equal(calls, 0);
+  ready = true;
+  await engine.refreshAccess();
+  await engine.idle(owner);
+  assert.equal(calls, 1);
+  const previous = [claim.mock.callCount(), work.mock.callCount()];
+  await ticks();
+  await engine.idle(owner);
+  assert.deepEqual([claim.mock.callCount(), work.mock.callCount()], previous);
+  assert.equal(discovery.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 0);
+});
+
+test("release retries before or after lost acknowledgement restore only one auth wake", async (t) => {
+  let ready = true,
+    calls = 0;
+  const { engine } = await boot(
+    t,
+    async ({ prompt }) => {
+      if (!calls++) {
+        ready = false;
+        throw new AccessProblem("temporary outage");
+      }
+      assert.equal(prompt.filter((m) => m.role === "user").length, 1);
+      return answer("resumed");
+    },
+    100000,
+    () => ready,
+  );
+  const store = engine.options.store;
+  const release = store.release.bind(store);
+  let attempts = 0;
+  t.mock.method(
+    store,
+    "release",
+    async (...args: Parameters<typeof release>) => {
+      attempts++;
+      if (attempts === 1) throw new MongoNetworkError("before write");
+      await release(...args);
+      if (attempts === 2) throw new MongoNetworkError("lost acknowledgement");
+    },
+  );
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  const head = () => store.heads.findOne({ _id: owner });
+  assert.equal((await head())?.queue.length, 1);
+  ready = true;
+  await t.waitFor(() => assert.equal(calls, 2), { timeout: 3000 });
+  await engine.idle(owner);
+  assert.equal((await head())?.queue.length, 0);
+  assert.equal((await head())?.status, "idle");
+});
+
+test("a lost heartbeat during initial load retries the queue without pausing it", async (t) => {
+  let calls = 0;
+  const { engine } = await boot(t, async () => answer(String(++calls)));
+  const store = engine.options.store;
+  const load = store.load.bind(store);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(
+    store,
+    "renew",
+    async () => {
+      throw new MongoNetworkError("lost heartbeat");
+    },
+    { times: 1 },
+  );
+  t.mock.method(
+    store,
+    "load",
+    async (head: Parameters<typeof load>[0]) => {
+      t.mock.timers.tick(12000);
+      return load(head);
+    },
+    { times: 1 },
+  );
+  await engine.send(owner, queue());
+  await engine.idle(owner);
+  assert.equal(calls, 0);
+  assert.equal((await store.heads.findOne({ _id: owner }))?.paused, false);
+  await t.waitFor(() => assert.equal(calls, 1));
+  await engine.idle(owner);
+  assert.equal((await store.heads.findOne({ _id: owner }))?.queue.length, 0);
 });
