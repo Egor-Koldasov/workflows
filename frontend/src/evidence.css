@@ -1,0 +1,242 @@
+.evi-panel {
+  container-type: inline-size;
+  color: #ededed;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.evi-panel :is(h3, dl, dd, p, pre) {
+  margin: 0;
+}
+.evi-panel h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  letter-spacing: -0.2px;
+  font-weight: 600;
+  margin: 24px 0 8px;
+}
+.evi-panel h3 span,
+.evi-id,
+.evi-note,
+.evi-panel dt {
+  color: #a2a2a2;
+  font-size: 12.5px;
+  font-weight: 450;
+}
+.evi-panel p {
+  margin: 6px 0;
+}
+.evi-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  border-bottom: 1px solid #303030;
+  padding-bottom: 14px;
+}
+.evi-verdict strong {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.35px;
+}
+.evi-verdict strong::first-letter,
+.evi-metrics dt::first-letter {
+  text-transform: uppercase;
+}
+.evi-verdict span:last-child {
+  margin-left: auto;
+  color: #a2a2a2;
+  font-size: 13px;
+}
+.evi-error {
+  color: #db8d85;
+}
+.evi-dialogue {
+  display: grid;
+  grid-template-columns: 100px 1fr;
+  align-items: baseline;
+  gap: 12px 8px;
+  padding-top: 16px;
+}
+.evi-dialogue dd {
+  white-space: pre-wrap;
+}
+.evi-reason {
+  color: #c2c2c2;
+}
+.evi-metrics {
+  display: flex;
+  gap: 8px 24px;
+  flex-wrap: wrap;
+  padding-top: 18px;
+}
+.evi-metrics dd {
+  font-size: 15px;
+  font-weight: 550;
+}
+
+.evi-panel summary {
+  min-height: 41px;
+  padding: 7px 0;
+  color: #dedede;
+  font-size: 13px;
+  outline-offset: -2px;
+}
+.evi-panel summary:hover {
+  background: #232323;
+  color: #fff;
+}
+.evi-panel summary svg {
+  color: #a2a2a2;
+}
+.evi-row,
+.evi-payload {
+  border-top: 1px solid #303030;
+}
+.evi-action {
+  display: grid;
+  grid-template-columns: 20px auto 1fr 16px;
+}
+.evi-action span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #aaa;
+  font: 12px var(--ev-mono);
+}
+.evi-panel code {
+  color: #dedede;
+  background: none;
+  padding: 0;
+  font: 12px/1.5 var(--ev-mono);
+}
+.evi-panel pre {
+  max-height: min(44dvh, 420px);
+  font: 12px/1.55 var(--ev-mono);
+  white-space: pre-wrap;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #121212;
+  border-radius: 4px;
+  color: #d5d5d5;
+  margin-bottom: 10px;
+}
+.evi-columns {
+  display: grid;
+  grid-template-columns: 1fr 75px 58px 55px 78px 80px 16px;
+  gap: 8px;
+  text-align: right;
+}
+.evi-columns > span:first-child {
+  text-align: left;
+}
+.evi-step span {
+  display: block;
+  font-size: 12px;
+}
+.evi-key,
+.evi-columns small {
+  font:
+    450 12px/1.4 "DM Sans Variable",
+    sans-serif;
+  color: #a2a2a2;
+}
+.evi-key {
+  margin: 14px 0 6px;
+}
+.evi-columns small {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.evi-inset {
+  padding: 0 0 12px 18px;
+}
+.evi-panel .evi-payload summary {
+  color: #c2c2c2;
+}
+.evi-id {
+  display: grid;
+  grid-template-columns: 55px 1fr 34px;
+  gap: 8px;
+  align-items: center;
+}
+.evi-panel .copy {
+  margin: 0;
+  border-radius: 5px;
+}
+.evi-json {
+  position: relative;
+}
+.evi-json pre {
+  padding-right: 44px;
+}
+.evi-json .copy {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+}
+.evi-note a {
+  color: #dedede;
+  text-underline-offset: 3px;
+}
+.evi-note a svg {
+  vertical-align: -2px;
+}
+@container (max-width: 555px) {
+  .evi-columns {
+    grid-template-columns: repeat(4, 1fr);
+    text-align: left;
+  }
+  .evi-key {
+    display: none;
+  }
+  .evi-step {
+    grid-column: span 2;
+  }
+  .evi-step + span {
+    grid-row: 1;
+    grid-column: 3 / 5;
+    text-align: right;
+    padding-right: 24px;
+  }
+  .evi-columns svg {
+    grid-row: 1;
+    grid-column: 4;
+    justify-self: end;
+  }
+  .evi-columns small {
+    display: block;
+    position: static;
+    clip-path: none;
+  }
+  .evi-inset {
+    padding-left: 0;
+  }
+}
+@container (max-width: 400px) {
+  .evi-dialogue {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .evi-dialogue dt:not(:first-child) {
+    margin-top: 7px;
+  }
+  .evi-verdict span:last-child {
+    margin: 0;
+    width: 100%;
+  }
+  .evi-id {
+    grid-template-columns: 1fr 34px;
+    row-gap: 0;
+    padding-top: 8px;
+  }
+  .evi-id span {
+    grid-column: 1/-1;
+  }
+  .evi-columns small {
+    font-size: 11px;
+  }
+}

@@ -7,6 +7,7 @@ import type { Generate } from "../../core/src/model.ts";
 import { begin, event } from "../../core/src/telemetry.ts";
 import { Connections } from "./connections.ts";
 import { cacheTraces } from "./cache.ts";
+import { evaluationRoutes } from "./evaluations.ts";
 import { view } from "./view.ts";
 import { selectedUser } from "./user.ts";
 
@@ -119,15 +120,18 @@ export async function createApi(config: Config) {
       requestId: req.id,
       route: req.routeOptions.url,
       body:
-        attempt && payload !== '{"request":null}'
-          ? {
-              request: {
-                source: "workflows.model.input",
-                attempt,
-                owner: owner(req),
-              },
-            }
-          : payload,
+        reply.statusCode === 200 &&
+        req.routeOptions.url === "/api/evals/:run/trials/:trial"
+          ? { source: "eval_trials_v1", ...(req.params as object) }
+          : attempt && payload !== '{"request":null}'
+            ? {
+                request: {
+                  source: "workflows.model.input",
+                  attempt,
+                  owner: owner(req),
+                },
+              }
+            : payload,
       status: reply.statusCode,
     });
     return payload;
@@ -145,6 +149,7 @@ export async function createApi(config: Config) {
         error: status < 500 ? "Invalid request" : "Workflows unavailable",
       });
   });
+  evaluationRoutes(app, config.db);
   app.get("/api/cache", (req, reply) => {
     if (req.headers["x-workflows-inspector"] !== "1")
       return reply.code(403).send({ error: "Inspector header required" });

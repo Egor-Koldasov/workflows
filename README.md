@@ -28,7 +28,7 @@ Tests start a disposable local `mongod` from PATH. Alternatively set `TEST_MONGO
 
 ## Agent evaluations
 
-See [the evaluation guide](server/evals/README.md) for stable-prefix checks, live cache measurements, simulated navigation rankings and self-visibility questions. Run `npm run eval -- run` for a deterministic prefix check. Live provider usage requires `--live`.
+Open [Evaluations](http://127.0.0.1:5173/evals) from the owner chat to run, inspect, regrade or compare saved trials. See [the evaluation guide](server/evals/README.md) for stable-prefix checks, live cache measurements, simulated navigation rankings and self-visibility questions. Run `npm run eval -- run` for a deterministic prefix check. Live provider usage requires explicit confirmation in the UI or `--live` in the CLI.
 
 ## Cache inspector
 

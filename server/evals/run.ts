@@ -141,6 +141,13 @@ async function main() {
   const grades = db.collection<Result>("eval_grades_v1");
   const sourceId = source();
   const batch = randomUUID();
+  let done = 0,
+    total = 0;
+  function progress(run: string) {
+    if (!process.send) return;
+    if (!process.connected) throw Error("Evaluation owner disconnected");
+    process.send({ run, batch, total, done }, () => {});
+  }
   async function score(t: Sample) {
     const result = {
       ...grade(t),
@@ -156,6 +163,8 @@ async function main() {
       at: new Date(),
     };
     await grades.insertOne(result);
+    done++;
+    progress(t.run);
     event("workflows.eval.grade", "Recorded grade", {
       ...result,
       at: result.at.toISOString(),
@@ -205,6 +214,10 @@ async function main() {
             latest.values().next().value?.batch ?? "none",
           );
         const results: Result[] = [];
+        if (command === "regrade") {
+          total = samples.length;
+          progress(key);
+        }
         for (const t of samples) {
           if (command === "regrade") results.push(await score(t));
           else {
@@ -288,9 +301,16 @@ async function main() {
       caseCount: cases.length,
     });
     console.log("Run", run);
+    total = cases.length * repeat;
+    progress(run);
     const local = await testMongo();
     const temp = new MongoClient(local.uri, { serverSelectionTimeoutMS: 5000 });
+    // Only API-launched jobs have IPC. Never continue spending after the API exits.
+    const stop = () => void local.close().finally(() => process.exit(1));
+    if (process.send) process.once("disconnect", stop);
     try {
+      if (process.send && !process.connected)
+        throw Error("Evaluation owner disconnected");
       const store = new Journal(temp.db("eval_" + run));
       await store.init();
       const results: Result[] = [];
@@ -342,6 +362,7 @@ async function main() {
         }
       report(results);
     } finally {
+      process.off("disconnect", stop);
       await temp.close();
       await local.close();
     }
@@ -350,11 +371,17 @@ async function main() {
   }
 }
 startTelemetry("workflows-evals");
+const parent = process.env.WORKFLOWS_EVAL_PARENT?.match(
+  /^([a-f\d]{32}):([a-f\d]{16})$/,
+);
 try {
   await timed(
     "workflows.eval.command",
     { "eval.command": command || "unknown" },
     main,
+    parent
+      ? { traceId: parent[1], spanId: parent[2], traceFlags: 1, isRemote: true }
+      : undefined,
   );
 } catch (e) {
   const message = e instanceof Error ? e.message : "";

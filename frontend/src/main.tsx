@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Activity,
   Braces,
+  FlaskConical,
   LoaderCircle,
   Monitor,
   MessageSquare,
@@ -16,6 +17,7 @@ import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
 
+const Evaluations = lazy(() => import("./Evaluations.tsx"));
 const CacheInspector = lazy(() =>
   import("./CacheInspector.tsx").then((m) => ({ default: m.CacheInspector })),
 );
@@ -106,6 +108,17 @@ function App() {
                 <Monitor />
                 <span>{deviceLabel}</span>
               </button>
+            )}
+            {user === null && (
+              <a
+                className="eval-link"
+                href="/evals"
+                aria-label="Evaluations"
+                title="Evaluations"
+              >
+                <FlaskConical />
+                <span>Evaluations</span>
+              </a>
             )}
             <button
               onClick={() => open("Activity")}
@@ -302,6 +315,14 @@ createRoot(document.getElementById("root")!).render(
         Invalid user. Set one ?user=alice value with up to 64 letters, digits,
         underscores or hyphens, starting with a letter or digit.
       </p>
+    ) : window.location.pathname === "/evals" ? (
+      user !== null || window.self !== window.top ? (
+        <p role="alert">Evaluations require the local owner view.</p>
+      ) : (
+        <Suspense fallback="Loading evaluations…">
+          <Evaluations />
+        </Suspense>
+      )
     ) : window.location.pathname === "/cache" ? (
       <Suspense fallback="Loading inspector…">
         <CacheInspector />
