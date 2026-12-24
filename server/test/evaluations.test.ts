@@ -33,6 +33,7 @@ test("local evaluation API scopes reads, redacts payloads and rejects invalid jo
     model: "synthetic",
     repeat: 1,
     revision: "abc",
+    agentDirty: true,
     cases: [
       { suite: "prefix", id: "wire", question: "Bearer evalProbeDanger" },
     ],
@@ -89,6 +90,16 @@ test("local evaluation API scopes reads, redacts payloads and rejects invalid jo
     ],
   );
   assert.equal(history.json()[1].date, at.toISOString());
+  assert.doesNotMatch(
+    history.body,
+    /evalProbeDanger|attempts|encrypted_content/,
+  );
+  assert.equal(history.json()[1].agentDirty, true);
+  assert.equal(history.json()[1].cases[0].id, "wire");
+  assert.equal(history.json()[1].trials[0]._id, trial);
+  assert.equal(history.json()[1].batch.grades[trial].score, 100);
+  assert.equal(history.json()[0].batch, undefined);
+  assert.deepEqual(history.json()[0].trials, []);
   const detail = await get("/" + run);
   assert.doesNotMatch(detail.body, /evalProbeDanger|attempts/);
   assert.equal(detail.json().run.at, null);

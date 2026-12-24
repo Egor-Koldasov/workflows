@@ -21,7 +21,9 @@ import type {
 import { api, NewRun, TrialDialog, Modal } from "./EvalDialogs.tsx";
 import { selectBatch, rowsFor, runName, day, time } from "./eval-data.ts";
 import { Highlights, Trials } from "./EvalResults.tsx";
+import { EvaluationCatalog } from "./EvaluationCatalog.tsx";
 import "./evaluations.css";
+import "./catalog.css";
 
 const validId = (key: string) =>
   /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(key);
@@ -77,10 +79,16 @@ export default function Evaluations() {
     watch = useRef("");
   const submissions = useRef(new Map<string, string>());
   const update = (next: Record<string, string>, replace = false) => {
+    if (replace && next.trial === "" && history.state?.openedTrial) {
+      history.back();
+      return;
+    }
     const q = new URLSearchParams(location.search);
+    const previous = q.toString();
     for (const [k, v] of Object.entries(next)) v ? q.set(k, v) : q.delete(k);
+    if (previous === q.toString()) return;
     history[replace ? "replaceState" : "pushState"](
-      null,
+      next.trial ? { openedTrial: true } : null,
       "",
       "/evals" + (q.size ? "?" + q : ""),
     );
@@ -156,11 +164,9 @@ export default function Evaluations() {
     void progress.refetch();
   };
   const runs = historyList.data ?? [];
-  const id =
-    params.get("run") ??
-    runs.find((r) => r.suites.length > 1)?.id ??
-    runs[0]?.id ??
-    "";
+  const runView =
+    params.get("view") === "runs" || params.has("run") || params.has("compare");
+  const id = !runView ? "" : (params.get("run") ?? runs[0]?.id ?? "");
   const other = params.get("compare") ?? "";
   const item = runs.find((r) => r.id === id);
   const invalidRun = params.has("run") && !validId(id);
@@ -172,7 +178,16 @@ export default function Evaluations() {
     orig = baseline.data;
   const setRun = (key: string) => {
     watch.current = "";
-    update({ run: key, batch: "", trial: "", compare: "", against: "" });
+    update({
+      evaluation: "",
+      focus: "",
+      case: "",
+      run: key,
+      batch: "",
+      trial: "",
+      compare: "",
+      against: "",
+    });
     toggle(false);
   };
   useEffect(() => {
@@ -195,6 +210,9 @@ export default function Evaluations() {
     void client.invalidateQueries({ queryKey: ["evals"] });
     if (watch.current === job.id && job.run && job.status === "completed") {
       update({
+        evaluation: "",
+        focus: "",
+        case: "",
         run: job.run,
         batch: job.batch ?? "",
         trial: "",
@@ -224,14 +242,16 @@ export default function Evaluations() {
   return (
     <div className="ev">
       <div className="ev-top">
-        <button
-          className="ev-menu"
-          aria-label="Run history"
-          aria-expanded={drawer}
-          onClick={() => toggle(!drawer)}
-        >
-          <PanelLeft />
-        </button>
+        {runView && (
+          <button
+            className="ev-menu"
+            aria-label="Run history"
+            aria-expanded={drawer}
+            onClick={() => toggle(!drawer)}
+          >
+            <PanelLeft />
+          </button>
+        )}
         <a href="/" aria-label="Workflows chat">
           <img src="/icon.svg" width="25" height="25" alt="" />
           Workflows
@@ -260,6 +280,14 @@ export default function Evaluations() {
           New run
         </button>
       </div>
+      <nav className="ec-nav" aria-label="Evaluations">
+        <a href="/evals" aria-current={!runView ? "page" : undefined}>
+          Catalog
+        </a>
+        <a href="/evals?view=runs" aria-current={runView ? "page" : undefined}>
+          All runs
+        </a>
+      </nav>
       {stale && (
         <div role="alert">
           Couldn’t refresh evaluation data.{" "}
@@ -301,219 +329,233 @@ export default function Evaluations() {
           )}
         </div>
       )}
-      <div className={"ev-layout " + (drawer ? "ev-open" : "")}>
-        <aside className="ev-history">
-          <div className="ev-group">
-            <History />
-            Run history<span>{runs.length}</span>
-          </div>
-          {runs.map((r, i) => (
-            <div key={r.id}>
-              {(i === 0 || day(r.date) !== day(runs[i - 1].date)) && (
-                <div className="ev-day">{day(r.date)}</div>
-              )}
-              <button aria-pressed={r.id === id} onClick={() => setRun(r.id)}>
-                <span>
-                  <strong>{runName(r)}</strong>
-                  <span className={"ev-mode " + (r.live ? "ev-live" : "")}>
-                    <i />
-                    {r.live ? "Live" : "Offline"}
-                  </span>
-                </span>
-                <span>
-                  <time title={r.estimated ? "First grade time" : "Start time"}>
-                    {r.estimated ? "≈ " : ""}
-                    {time(r.date)}
-                  </time>
+      {!runView ? (
+        <EvaluationCatalog
+          runs={runs}
+          params={params}
+          update={update}
+          loading={historyList.isLoading}
+          failed={historyList.isError}
+        />
+      ) : (
+        <div className={"ev-layout " + (drawer ? "ev-open" : "")}>
+          <aside className="ev-history">
+            <div className="ev-group">
+              <History />
+              Run history<span>{runs.length}</span>
+            </div>
+            {runs.map((r, i) => (
+              <div key={r.id}>
+                {(i === 0 || day(r.date) !== day(runs[i - 1].date)) && (
+                  <div className="ev-day">{day(r.date)}</div>
+                )}
+                <button aria-pressed={r.id === id} onClick={() => setRun(r.id)}>
                   <span>
-                    {r.count}
-                    {r.count !== r.planned ? "/" + r.planned : ""}{" "}
-                    {r.planned === 1 ? "trial" : "trials"}
+                    <strong>{runName(r)}</strong>
+                    <span className={"ev-mode " + (r.live ? "ev-live" : "")}>
+                      <i />
+                      {r.live ? "Live" : "Offline"}
+                    </span>
                   </span>
-                </span>
-                <code>{r.id.slice(0, 8)}</code>
-              </button>
-            </div>
-          ))}
-          {runs.some((r) => r.estimated) && (
-            <small>≈ First saved grade time</small>
-          )}
-        </aside>
-        <div className="ev-main" key={id}>
-          {invalidRun ? (
-            <div role="alert">
-              Invalid run link. <a href="/evals">View runs</a>
-            </div>
-          ) : !current ? (
-            <div className="ev-empty">
-              {run.isLoading || historyList.isLoading
-                ? "Loading evaluations…"
-                : stale
-                  ? "Run unavailable"
-                  : "No evaluations yet. Start a new offline run."}
-            </div>
-          ) : (
-            <>
-              <div className="ev-summary">
-                <div>
-                  <div className="ev-title">
-                    <h2>{item ? runName(item) : "Run"}</h2>
-                    <button
-                      title="Run details"
-                      aria-label="Run details"
-                      onClick={() => setModal("details")}
+                  <span>
+                    <time
+                      title={r.estimated ? "First grade time" : "Start time"}
                     >
-                      <Info />
-                    </button>
-                  </div>
-                  <div className="ev-sub">
-                    {current.run.model} · {current.run.revision.slice(0, 7)} ·{" "}
-                    {current.trials.length} / {rows.length} trials
-                  </div>
-                </div>
-                <div className="ev-tools">
-                  <BatchSelect
-                    data={current}
-                    batch={batch}
-                    onSelect={(batch) => update({ run: id, batch })}
-                  />
-                  <button
-                    disabled={busy || !current.trials.length}
-                    onClick={() => setModal("regrade")}
-                  >
-                    <RotateCw size={14} />
-                    Regrade
-                  </button>
-                  <button
-                    disabled={runs.length < 2 && !other}
-                    aria-pressed={!!other}
-                    onClick={compare}
-                  >
-                    <Split size={14} />
-                    {other ? "Exit comparison" : "Compare"}
-                  </button>
-                </div>
+                      {r.estimated ? "≈ " : ""}
+                      {time(r.date)}
+                    </time>
+                    <span>
+                      {r.count}
+                      {r.count !== r.planned ? "/" + r.planned : ""}{" "}
+                      {r.planned === 1 ? "trial" : "trials"}
+                    </span>
+                  </span>
+                  <code>{r.id.slice(0, 8)}</code>
+                </button>
               </div>
-              {params.has("batch") && !batch && (
-                <div role="alert">
-                  Selected grade batch unavailable.{" "}
-                  <button onClick={() => update({ batch: "" })}>
-                    Use latest
-                  </button>
-                </div>
-              )}
-              {invalidBaseline ? (
-                <div role="alert">
-                  Invalid baseline.{" "}
-                  <button onClick={() => chooseComparison("")}>Clear</button>
-                </div>
-              ) : other ? (
-                <div className="ev-baseline">
-                  <span>Baseline</span>
-                  <select
-                    aria-label="Baseline run"
-                    value={other}
-                    onChange={(e) => chooseComparison(e.target.value)}
-                  >
-                    {runs
-                      .filter((r) => r.id !== id)
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {runName(r)} · {day(r.date)} · {time(r.date)} ·{" "}
-                          {r.id.slice(0, 8)}
-                        </option>
-                      ))}
-                  </select>
-                  {orig && (
-                    <BatchSelect
-                      baseline
-                      data={orig}
-                      batch={prior}
-                      onSelect={(against) => update({ against })}
-                    />
-                  )}
-                  <span>Selected − baseline</span>
-                </div>
-              ) : (
-                <Highlights rows={rows} />
-              )}
-              {orig && params.has("against") && !prior && (
-                <div role="alert">
-                  Baseline grades unavailable.{" "}
-                  <button onClick={() => update({ against: "" })}>
-                    Use latest
-                  </button>
-                </div>
-              )}
-              {invalidBaseline ? null : other && !orig ? (
-                <div className="ev-empty">
-                  {baseline.isError
-                    ? "Baseline unavailable"
-                    : "Reading baseline…"}
-                </div>
-              ) : (
-                <Trials
-                  key={id + other}
-                  rows={rows}
-                  before={before}
-                  open={(trial) => update({ run: id, trial })}
-                />
-              )}
-              {trial && evidence && (
-                <TrialDialog
-                  run={selected ? id : other}
-                  row={evidence}
-                  close={clearTrial}
-                />
-              )}
-              {trial && !evidence && !waiting && (
-                <div role="alert">
-                  Trial unavailable. <button onClick={clearTrial}>Close</button>
-                </div>
-              )}
-              {modal === "details" && (
-                <Modal name="Run details" close={close} wide>
-                  <div className="ev-info">
-                    <p>Run ID</p>
-                    <code>{id}</code>
-                    <p>{item?.estimated ? "First grade" : "Started"}</p>
-                    {day(item?.date ?? null)} · {time(item?.date ?? null)}
-                    <p>Grade batch</p>
-                    <code>{batch?.id ?? "Not graded"}</code>
-                    <p>Grader source</p>
-                    <code>{batch?.source ?? "—"}</code>
-                    <details>
-                      <summary>Configuration and cases</summary>
-                      <pre>{JSON.stringify(current.run, null, 2)}</pre>
-                    </details>
-                  </div>
-                </Modal>
-              )}
-              {modal === "regrade" && (
-                <Modal name="Regrade this run" close={close}>
-                  <div className="ev-form">
-                    <p>
-                      Score {current.trials.length} saved trials with the
-                      current graders. Earlier grade batches will stay
-                      available. No model requests will be made.
-                    </p>
-                    <div className="ev-buttons">
-                      <button onClick={close}>Cancel</button>
+            ))}
+            {runs.some((r) => r.estimated) && (
+              <small>≈ First saved grade time</small>
+            )}
+          </aside>
+          <div className="ev-main" key={id}>
+            {invalidRun ? (
+              <div role="alert">
+                Invalid run link. <a href="/evals?view=runs">View runs</a>
+              </div>
+            ) : !current ? (
+              <div className="ev-empty">
+                {run.isLoading || historyList.isLoading
+                  ? "Loading evaluations…"
+                  : stale
+                    ? "Run unavailable"
+                    : "No evaluations yet. Start a new offline run."}
+              </div>
+            ) : (
+              <>
+                <div className="ev-summary">
+                  <div>
+                    <div className="ev-title">
+                      <h2>{item ? runName(item) : "Run"}</h2>
                       <button
-                        className="ev-primary"
-                        disabled={busy}
-                        onClick={() => submit({ action: "regrade", run: id })}
+                        title="Run details"
+                        aria-label="Run details"
+                        onClick={() => setModal("details")}
                       >
-                        Regrade trials
+                        <Info />
                       </button>
                     </div>
+                    <div className="ev-sub">
+                      {current.run.model} · {current.run.revision.slice(0, 7)}
+                      {current.run.agentDirty && " + edits"} ·{" "}
+                      {current.trials.length} / {rows.length} trials
+                    </div>
                   </div>
-                </Modal>
-              )}
-            </>
-          )}
+                  <div className="ev-tools">
+                    <BatchSelect
+                      data={current}
+                      batch={batch}
+                      onSelect={(batch) => update({ run: id, batch })}
+                    />
+                    <button
+                      disabled={busy || !current.trials.length}
+                      onClick={() => setModal("regrade")}
+                    >
+                      <RotateCw size={14} />
+                      Regrade
+                    </button>
+                    <button
+                      disabled={runs.length < 2 && !other}
+                      aria-pressed={!!other}
+                      onClick={compare}
+                    >
+                      <Split size={14} />
+                      {other ? "Exit comparison" : "Compare"}
+                    </button>
+                  </div>
+                </div>
+                {params.has("batch") && !batch && (
+                  <div role="alert">
+                    Selected grade batch unavailable.{" "}
+                    <button onClick={() => update({ batch: "" })}>
+                      Use latest
+                    </button>
+                  </div>
+                )}
+                {invalidBaseline ? (
+                  <div role="alert">
+                    Invalid baseline.{" "}
+                    <button onClick={() => chooseComparison("")}>Clear</button>
+                  </div>
+                ) : other ? (
+                  <div className="ev-baseline">
+                    <span>Baseline</span>
+                    <select
+                      aria-label="Baseline run"
+                      value={other}
+                      onChange={(e) => chooseComparison(e.target.value)}
+                    >
+                      {runs
+                        .filter((r) => r.id !== id)
+                        .map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {runName(r)} · {day(r.date)} · {time(r.date)} ·{" "}
+                            {r.id.slice(0, 8)}
+                          </option>
+                        ))}
+                    </select>
+                    {orig && (
+                      <BatchSelect
+                        baseline
+                        data={orig}
+                        batch={prior}
+                        onSelect={(against) => update({ against })}
+                      />
+                    )}
+                    <span>Selected − baseline</span>
+                  </div>
+                ) : (
+                  <Highlights rows={rows} />
+                )}
+                {orig && params.has("against") && !prior && (
+                  <div role="alert">
+                    Baseline grades unavailable.{" "}
+                    <button onClick={() => update({ against: "" })}>
+                      Use latest
+                    </button>
+                  </div>
+                )}
+                {invalidBaseline ? null : other && !orig ? (
+                  <div className="ev-empty">
+                    {baseline.isError
+                      ? "Baseline unavailable"
+                      : "Reading baseline…"}
+                  </div>
+                ) : (
+                  <Trials
+                    key={id + other}
+                    rows={rows}
+                    before={before}
+                    open={(trial) => update({ run: id, trial })}
+                  />
+                )}
+                {trial && evidence && (
+                  <TrialDialog
+                    run={selected ? id : other}
+                    row={evidence}
+                    close={clearTrial}
+                  />
+                )}
+                {trial && !evidence && !waiting && (
+                  <div role="alert">
+                    Trial unavailable.{" "}
+                    <button onClick={clearTrial}>Close</button>
+                  </div>
+                )}
+                {modal === "details" && (
+                  <Modal name="Run details" close={close} wide>
+                    <div className="ev-info">
+                      <p>Run ID</p>
+                      <code>{id}</code>
+                      <p>{item?.estimated ? "First grade" : "Started"}</p>
+                      {day(item?.date ?? null)} · {time(item?.date ?? null)}
+                      <p>Grade batch</p>
+                      <code>{batch?.id ?? "Not graded"}</code>
+                      <p>Grader source</p>
+                      <code>{batch?.source ?? "—"}</code>
+                      <details>
+                        <summary>Configuration and cases</summary>
+                        <pre>{JSON.stringify(current.run, null, 2)}</pre>
+                      </details>
+                    </div>
+                  </Modal>
+                )}
+                {modal === "regrade" && (
+                  <Modal name="Regrade this run" close={close}>
+                    <div className="ev-form">
+                      <p>
+                        Score {current.trials.length} saved trials with the
+                        current graders. Earlier grade batches will stay
+                        available. No model requests will be made.
+                      </p>
+                      <div className="ev-buttons">
+                        <button onClick={close}>Cancel</button>
+                        <button
+                          className="ev-primary"
+                          disabled={busy}
+                          onClick={() => submit({ action: "regrade", run: id })}
+                        >
+                          Regrade trials
+                        </button>
+                      </div>
+                    </div>
+                  </Modal>
+                )}
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {modal === "run" && (
         <NewRun close={close} disabled={busy} submit={submit} />
       )}

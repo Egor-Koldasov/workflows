@@ -164,7 +164,9 @@ export function Trials({
   rows,
   before,
   open,
+  scoped = false,
 }: {
+  scoped?: boolean;
   rows: Row[];
   before?: Row[];
   open: (id: string) => void;
@@ -190,6 +192,7 @@ export function Trials({
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   );
+  const mismatches = pairs.filter((p) => p.mismatch).length;
   const match = pairs.filter((p) => p.delta != null);
   return (
     <>
@@ -203,37 +206,44 @@ export function Trials({
             {match.filter((p) => p.delta! < 0).length} declined
           </span>
           <span>{match.filter((p) => p.delta === 0).length} unchanged</span>
-          <span>{pairs.length - match.length} gaps</span>
+          <span>{pairs.length - match.length - mismatches} gaps</span>
+          {mismatches > 0 && (
+            <span className="ev-warn">
+              {mismatches} excluded · case or grader source differs
+            </span>
+          )}
         </div>
       )}
-      <div className="ev-filter">
-        <div className="ev-tabs">
-          {groups.map((s) => (
-            <button
-              key={s}
-              aria-pressed={s === suite}
-              onClick={() => setSuite(s)}
-            >
-              {s === "all" ? "All trials" : suites[s]}
-              <small>
-                {s === "all"
-                  ? pairs.length
-                  : pairs.filter((p) => p.row.suite === s).length}
-              </small>
-            </button>
-          ))}
+      {!scoped && (
+        <div className="ev-filter">
+          <div className="ev-tabs">
+            {groups.map((s) => (
+              <button
+                key={s}
+                aria-pressed={s === suite}
+                onClick={() => setSuite(s)}
+              >
+                {s === "all" ? "All trials" : suites[s]}
+                <small>
+                  {s === "all"
+                    ? pairs.length
+                    : pairs.filter((p) => p.row.suite === s).length}
+                </small>
+              </button>
+            ))}
+          </div>
+          <label>
+            <Search size={14} />
+            <input
+              type="search"
+              aria-label="Filter trials"
+              placeholder="Filter trials"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
         </div>
-        <label>
-          <Search size={14} />
-          <input
-            type="search"
-            aria-label="Filter trials"
-            placeholder="Filter trials"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-      </div>
+      )}
       <div className={"ev-table " + (before ? "ev-comparing" : "")}>
         <div className="ev-grid ev-head">
           <span>Case</span>
@@ -256,7 +266,7 @@ export function Trials({
             </>
           )}
         </div>
-        {visible.map(({ row, left, right, delta }, i) => {
+        {visible.map(({ row, left, right, delta, mismatch }, i) => {
           const t = row.trial;
           const info = (
             <>
@@ -299,7 +309,11 @@ export function Trials({
                   </button>
                 ))}
                 <span className="ev-change">
-                  <Delta value={delta} />
+                  {mismatch ? (
+                    <small className="ev-warn">{mismatch}</small>
+                  ) : (
+                    <Delta value={delta} />
+                  )}
                 </span>
               </div>
             );

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  catalog,
+  evaluationHistory,
+  measure,
   rowsFor,
   selectBatch,
   matchRows,
@@ -9,7 +12,7 @@ import {
   type Row,
 } from "../src/eval-data.ts";
 import { Highlights } from "../src/EvalResults.tsx";
-import type { Detail } from "../../server/src/evaluations.ts";
+import type { Detail, RunSummary } from "../../server/src/evaluations.ts";
 
 function sample(
   id: string,
@@ -21,6 +24,7 @@ function sample(
   const key = [suite, id, candidate, repeat].join("/");
   return {
     id,
+    version: 1,
     question: "fixture",
     suite,
     candidate,
@@ -136,4 +140,86 @@ test("warm usage is weighted by eligible input tokens and retains measured zero"
   assert.equal(stats.cached, 500);
   assert.equal(stats.warm, 1500);
   assert.equal(stats.cache.length, 2);
+});
+
+test("catalog stays visible without results and separates prefix checks from live usage", () => {
+  const cache = sample("cache", 0);
+  cache.grade!.metrics = { warmInput: 6229, warmCached: 0 };
+  const wire = sample("wire", 100);
+  const list = [wire, cache];
+  const run: RunSummary = {
+    id: "run",
+    model: "synthetic",
+    count: 2,
+    planned: 2,
+    suites: ["prefix"],
+    date: null,
+    estimated: false,
+    revision: "abc",
+    repeat: 1,
+    live: true,
+    version: 1,
+    cases: list,
+    trials: list.map((r) => r.trial!),
+    batch: {
+      id: "b",
+      date: "",
+      source: "src",
+      grades: Object.fromEntries(list.map((r) => [r.key, r.grade!])),
+    },
+  };
+  const offline = {
+    ...run,
+    id: "offline",
+    cases: [wire],
+    trials: [wire.trial!],
+    live: false,
+  };
+  const missing = { ...run, id: "new", batch: undefined, trials: [] };
+  const runs = [missing, offline, run];
+  assert.equal(catalog.length, 4);
+  assert.deepEqual(
+    catalog.map((e) => evaluationHistory([], e).length),
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual(
+    catalog.map((e) => evaluationHistory(runs, e).length),
+    [3, 2, 0, 0],
+  );
+  const results = evaluationHistory(runs, catalog[1]);
+  assert.equal(measure("cache", results[0]).count, 0);
+  assert.equal(measure("cache", results[1]).value, "0%");
+  assert.equal(results[1].rows.length, 1);
+  const nav = [
+    sample("thread-switch", 90, "current", 1, "ranking"),
+    sample("keyboard", 55, "current", 1, "ranking"),
+  ];
+  const single = evaluationHistory(
+    [{ ...run, cases: nav }],
+    catalog[2],
+    "keyboard",
+  );
+  assert.deepEqual(
+    single[0].rows.map((r) => r.id),
+    ["keyboard"],
+  );
+});
+
+test("comparisons with different questions or graders keep both sides without a delta", () => {
+  const a = sample("wire", 100),
+    b = sample("wire", 0);
+  assert.equal(matchRows([a], [b])[0].delta, 100);
+  for (const changed of [
+    { ...b, question: "different" },
+    { ...b, version: 2 },
+    { ...b, setup: "failed" },
+    { ...b, grade: { ...b.grade!, source: "changed" } },
+    { ...b, grade: { ...b.grade!, version: 2 } },
+  ]) {
+    const [pair] = matchRows([a], [changed]);
+    assert.equal(pair.delta, null);
+    assert.ok(pair.mismatch);
+    assert.equal(pair.left, changed);
+    assert.equal(pair.right, a);
+  }
 });

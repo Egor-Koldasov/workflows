@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Db } from "mongodb";
 import { z } from "zod";
 import { clean, timed } from "../../core/src/telemetry.ts";
-import type { Sample, Result } from "../evals/records.ts";
+import { latestComplete, type Sample, type Result } from "../evals/records.ts";
 import { EvalJobs, jobRequest } from "./eval-jobs.ts";
 
 type StoredRun = {
@@ -18,7 +18,13 @@ type StoredRun = {
   lockSha256?: string;
   platform: string;
   node: string;
-  cases: { id: string; candidate: string; suite: string; question: string }[];
+  cases: {
+    id: string;
+    candidate: string;
+    suite: string;
+    setup?: string;
+    question: string;
+  }[];
 };
 export type RunSummary = {
   id: string;
@@ -30,6 +36,11 @@ export type RunSummary = {
   count: number;
   repeat: number;
   suites: string[];
+  agentDirty?: boolean;
+  cases: StoredRun["cases"];
+  version: number;
+  trials: TrialSummary[];
+  batch?: Batch;
   revision: string;
 };
 export type TrialSummary = Pick<
@@ -48,6 +59,39 @@ export type Detail = {
   batches: Batch[];
 };
 
+const trialFields = {
+  run: 1,
+  _id: 1,
+  id: 1,
+  candidate: 1,
+  repeat: 1,
+  status: 1,
+  ms: 1,
+  suite: 1,
+  calls: { $size: { $ifNull: ["$actions", []] } },
+};
+function batchesOf(results: Result[]) {
+  const batches = new Map<string, Batch>();
+  for (const { at, ...g } of results) {
+    if (!batches.has(g.batch))
+      batches.set(g.batch, {
+        id: g.batch,
+        date: at.toISOString(),
+        source: g.source,
+        grades: Object.create(null),
+      });
+    batches.get(g.batch)!.grades[g.trial] = g;
+  }
+  return [...batches.values()];
+}
+function groupByRun<T extends { run: string }>(items: T[]) {
+  const result = new Map<string, T[]>();
+  for (const item of items) {
+    if (!result.has(item.run)) result.set(item.run, []);
+    result.get(item.run)!.push(item);
+  }
+  return result;
+}
 const routes = "/api/evals";
 const runId = z.object({ run: z.uuid() });
 const unknown = () =>
@@ -82,7 +126,9 @@ export function evaluationRoutes(
     });
     api.get(routes, () =>
       timed("workflows.evals.history", {}, async () => {
-        const [history, counts, times] = await Promise.all([
+        // Read only plans, trial headers and grades. Payloads and agent config
+        // stay on the existing per-trial and per-run routes.
+        const [history, rows, results] = await Promise.all([
           runs
             .find(
               {},
@@ -94,29 +140,33 @@ export function evaluationRoutes(
                   live: 1,
                   repeat: 1,
                   revision: 1,
-                  "cases.suite": 1,
+                  agentDirty: 1,
+                  version: 1,
+                  cases: 1,
                 },
               },
             )
             .toArray(),
           trials
-            .aggregate<{ _id: string; n: number }>([
-              { $group: { _id: "$run", n: { $sum: 1 } } },
+            .aggregate<TrialSummary & { run: string }>([
+              { $project: trialFields },
             ])
             .toArray(),
-          grades
-            .aggregate<{ _id: string; at: Date }>([
-              { $group: { _id: "$run", at: { $min: "$at" } } },
-            ])
-            .toArray(),
+          grades.find({}).sort({ at: -1 }).toArray(),
         ]);
-        const sizes = new Map(counts.map((c) => [c._id, c.n]));
-        const fallback = new Map(times.map((t) => [t._id, t.at]));
+        const byRun = groupByRun(rows);
+        const graded = groupByRun(results);
         return safe(
           history
             .map((r): RunSummary => {
               const estimated = !(r.at instanceof Date);
-              const at = estimated ? fallback.get(r._id) : r.at;
+              const trials = byRun.get(r._id) ?? [];
+              const history = graded.get(r._id) ?? [];
+              const at = estimated ? history.at(-1)?.at : r.at;
+              const latest = latestComplete(
+                history,
+                trials.map((t) => t._id),
+              );
               return {
                 id: r._id,
                 date: at?.toISOString() ?? null,
@@ -125,9 +175,14 @@ export function evaluationRoutes(
                 live: r.live,
                 repeat: r.repeat,
                 revision: r.revision,
+                agentDirty: r.agentDirty,
                 suites: [...new Set(r.cases.map((c) => c.suite))],
                 planned: r.repeat * r.cases.length,
-                count: sizes.get(r._id) ?? 0,
+                count: trials.length,
+                cases: r.cases,
+                version: r.version,
+                trials,
+                batch: batchesOf([...latest.values()])[0],
               };
             })
             .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")),
@@ -156,41 +211,19 @@ export function evaluationRoutes(
           trials
             .aggregate<TrialSummary>([
               { $match: { run } },
-              {
-                $project: {
-                  _id: 1,
-                  id: 1,
-                  candidate: 1,
-                  repeat: 1,
-                  status: 1,
-                  ms: 1,
-                  suite: 1,
-                  calls: { $size: { $ifNull: ["$actions", []] } },
-                },
-              },
+              { $project: trialFields },
             ])
             .toArray(),
           grades.find({ run }).sort({ at: -1 }).toArray(),
         ]);
         if (!metadata) throw unknown();
-        const batches = new Map<string, Batch>();
-        for (const { at, ...g } of results) {
-          if (!batches.has(g.batch))
-            batches.set(g.batch, {
-              id: g.batch,
-              date: at.toISOString(),
-              source: g.source,
-              grades: Object.create(null),
-            });
-          batches.get(g.batch)!.grades[g.trial] = g;
-        }
         return safe({
           run: {
             ...metadata,
             at: metadata.at instanceof Date ? metadata.at.toISOString() : null,
           },
           trials: rows,
-          batches: [...batches.values()],
+          batches: batchesOf(results),
         } satisfies Detail);
       });
     });

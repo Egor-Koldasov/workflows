@@ -56,15 +56,15 @@
   color: white;
 }
 .ev .ev-primary {
-  background: #ededed;
-  color: #151515;
-  border-color: #ededed;
+  background: #303030;
+  color: #ededed;
+  border-color: #444;
   font-weight: 620;
   padding-inline: 12px;
 }
 .ev .ev-primary:enabled:hover {
-  background: #fff;
-  color: black;
+  background: #393939;
+  color: white;
 }
 .ev .ev-ok {
   color: #83c7a0;

@@ -61,7 +61,13 @@ export function selectBatch(d: Detail, id: string | null) {
     d.batches[0]
   );
 }
-export function rowsFor(d: Detail, batch?: Batch) {
+export function rowsFor(
+  d: {
+    run: Pick<Detail["run"], "repeat" | "cases" | "version">;
+    trials: TrialSummary[];
+  },
+  batch?: Batch,
+) {
   const key = (
     t: Pick<TrialSummary, "suite" | "id" | "candidate" | "repeat">,
   ) => [t.suite, t.id, t.candidate, t.repeat].join("/");
@@ -73,6 +79,7 @@ export function rowsFor(d: Detail, batch?: Batch) {
         trial = samples.get(k);
       return {
         ...c,
+        version: d.run.version,
         key: k,
         repeat,
         trial,
@@ -90,11 +97,26 @@ export function matchRows(current: Row[], previous: Row[]) {
       right = a.get(key);
     const from = left?.grade?.score,
       to = right?.grade?.score;
+    const mismatch =
+      left &&
+      right &&
+      (left.question !== right.question ||
+      left.setup !== right.setup ||
+      left.version !== right.version
+        ? "Different case"
+        : left.grade &&
+            right.grade &&
+            (!left.grade.source ||
+              left.grade.source !== right.grade.source ||
+              left.grade.version !== right.grade.version)
+          ? "Different source"
+          : undefined);
     return {
+      mismatch,
       row: (right ?? left)!,
       left,
       right,
-      delta: from != null && to != null ? to - from : null,
+      delta: !mismatch && from != null && to != null ? to - from : null,
     };
   });
 }
@@ -162,4 +184,128 @@ export function outcomes(rows: Row[]) {
     correct: visible.filter((r) => r.grade?.label === "correct").length,
     ranks,
   };
+}
+
+export const catalog = [
+  {
+    id: "wire",
+    name: "Stable prefix",
+    description:
+      "Checks serialized requests through tools, restarts and compaction.",
+    cases: ["wire"],
+  },
+  {
+    id: "cache",
+    name: "Warm cache reuse",
+    description:
+      "Measures provider-reported reads on the two follow-up requests.",
+    cases: ["cache"],
+  },
+  {
+    id: "ranking",
+    name: "Navigation ranking",
+    description:
+      "Compares three instructions on simulated navigation and recovery.",
+    cases: [
+      "thread-switch",
+      "misleading-success",
+      "already-done",
+      "keyboard",
+      "uncertain-write",
+    ],
+  },
+  {
+    id: "visibility",
+    name: "Self-visibility",
+    description:
+      "Checks what the agent knows about its own state and capabilities.",
+    cases: [
+      "model",
+      "settings",
+      "tools",
+      "devices",
+      "call",
+      "failed-tool",
+      "failed-turn",
+      "project",
+      "archive",
+    ],
+  },
+] as const;
+export type Evaluation = (typeof catalog)[number];
+
+export function evaluationHistory(
+  runs: RunSummary[],
+  evaluation: Evaluation,
+  caseId?: string | null,
+) {
+  return runs.flatMap((run) => {
+    const rows = rowsFor({ run, trials: run.trials }, run.batch).filter(
+      (row) =>
+        (row.suite === "prefix" ? row.id : row.suite) === evaluation.id &&
+        (!caseId || caseId === row.id),
+    );
+    if (!rows.length) return [];
+    return [{ run, rows, metrics: outcomes(rows) }];
+  });
+}
+export type HistoryEntry = ReturnType<typeof evaluationHistory>[number];
+export function measure(id: Evaluation["id"], entry: HistoryEntry) {
+  const m = entry.metrics;
+  switch (id) {
+    case "wire":
+      return {
+        count: m.wireScored,
+        planned: m.wire.length,
+        value: m.wirePassed
+          ? "Passed"
+          : m.wireScored === m.wire.length
+            ? "Failed"
+            : "Incomplete",
+        detail:
+          m.wire.filter((r) => r.grade?.score === 100).length +
+          " of " +
+          m.wire.length +
+          " passed",
+      };
+    case "cache":
+      return {
+        count: m.cache.length,
+        planned: m.plannedCache,
+        value: m.warm ? score((m.cached * 100) / m.warm) + "%" : "—",
+        detail: m.warm
+          ? m.cached.toLocaleString() +
+            " / " +
+            m.warm.toLocaleString() +
+            " tokens"
+          : "No measured usage",
+      };
+    case "ranking": {
+      const ranks = m.ranks
+        .slice()
+        .sort((a, b) => (b.mean ?? 0) - (a.mean ?? 0));
+      return {
+        count: ranks[0].n,
+        planned: m.plannedRanks,
+        value: ranks[0].n
+          ? ranks.map((v) => v.name + "\u00a0" + score(v.mean)).join(" · ")
+          : "—",
+        detail:
+          ranks[0].n +
+          " / " +
+          m.plannedRanks +
+          (m.plannedRanks === 1 ? " matched set" : " matched sets"),
+      };
+    }
+    case "visibility":
+      return {
+        count: m.visible.length,
+        planned: m.plannedVisible,
+        value: m.visible.length ? m.correct + " / " + m.visible.length : "—",
+        detail:
+          "Correct · " +
+          m.visible.filter((r) => r.grade?.label === "uncertain").length +
+          " uncertain",
+      };
+  }
 }
