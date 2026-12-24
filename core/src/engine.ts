@@ -219,11 +219,15 @@ export class Engine {
       store,
       root,
       devices,
-      generate,
+      generate: provider,
       notify,
       budget = 100000,
     } = this.options;
     const owner = head._id;
+    // The first published record has a server-generated UUID that survives
+    // worker restarts and checkpoints, including in pre-existing chats.
+    let sessionId = head.log.at(0);
+    const generate: Generate = (request) => provider({ ...request, sessionId });
     const controller = new AbortController();
     const { signal } = controller;
     const state = { turn, controller, draft: "" };
@@ -241,6 +245,7 @@ export class Engine {
       paused = false;
     const append = async (entry: Omit<RecordEntry, "turn" | "id">) => {
       const saved = await store.append(owner, turn, entry);
+      sessionId ??= saved.id;
       if (entry.kind === "checkpoint") records = [];
       records.push(saved);
       notify(owner);

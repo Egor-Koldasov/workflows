@@ -39,6 +39,10 @@ With `npm run dev` running, open [Cache inspector](http://127.0.0.1:5173/cache) 
 - The strip compares ordered, redacted JSON input items by index. Light gray marks the common prefix, amber changed items, green additions, red removals and dark gray equal items after divergence. **First difference** jumps to the first differing item and reports the field and character where possible. Expand rows or use **JSON** for full recorded requests, including settings. Array indexes start at zero and character positions at one.
 - Log gaps, redacted values, omitted encrypted reasoning, and JSON parsing limit this comparison. It cannot identify the exact provider token boundary. Incomplete input or output events are flagged or unavailable. Treat this local view as sensitive. It can include conversations and tool data. User IDs are for testing, not authentication.
 
+The main Engine sends a stable `session-id` header on Responses calls. It uses the first journal record's server-generated UUID, which keeps each chat separate through restarts, tool follow-ups and compaction. The [official client](https://github.com/openai/codex/blob/main/codex-rs/core/src/client.rs#L842-L873) describes how ChatGPT authorization uses this header for cache affinity. On this authorization path the body key alone had no effect, and forcing `prompt_cache_options.mode` to `implicit` returned HTTP 400. Workflows leaves the model defaults in place.
+
+A new or changed prefix can be cold. [OpenAI's prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching/) describes eligible message boundaries and the 1,024-token minimum for GPT-6.3 Astra. A stable session helps route requests but cannot guarantee a hit. The provider has reported zero cache writes even when the next request reused tokens. Check the raw terminal usage on the follow-up. The SDK can normalize an absent read count to zero.
+
 Run `TEST_CACHE_SQL=1 npm test -w server` to include the read-only ClickHouse test with synthetic in-query data.
 
 ## OpenAI access

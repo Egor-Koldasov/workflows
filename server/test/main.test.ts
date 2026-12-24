@@ -94,11 +94,13 @@ function latch() {
 }
 test("main SDK requests preserve the actual serialized prefix across tool steps and fresh workers", async (t) => {
   const wire: any[] = [];
+  const sessions: (string | null)[] = [];
   const generate = openai(
     () => "synthetic",
     async (_, options) => {
       const request = JSON.parse(String(options?.body));
       wire.push(request);
+      sessions.push(new Headers(options?.headers).get("session-id"));
       const item = {
         type: "function_call",
         id: "fc_" + wire.length,
@@ -173,6 +175,13 @@ test("main SDK requests preserve the actual serialized prefix across tool steps 
     assert.ok(!JSON.stringify(thread).includes("do not load"));
   }
   assert.equal(wire.length, 10);
+  assert.ok(sessions[0]);
+  assert.equal(new Set(sessions).size, 1);
+  assert.ok(
+    wire.every(
+      (r) => !("prompt_cache_options" in r) && !("prompt_cache_key" in r),
+    ),
+  );
   for (let i = 1; i < wire.length; i++)
     assert.equal(
       JSON.stringify(wire[i].input.slice(0, wire[i - 1].input.length)),
@@ -184,6 +193,25 @@ test("main SDK requests preserve the actual serialized prefix across tool steps 
     8,
   );
   assert.equal(await db.collection("threads").countDocuments(), 1);
+  // A client can choose a test user and message ID, never the cache session.
+  const { app, engine } = await boot(t, generate);
+  const id = randomUUID();
+  for (const name of ["one", "two"]) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/assistant/messages?user=" + name,
+      headers: { "session-id": id },
+      payload: { ...queue(), id },
+    });
+    assert.equal(response.statusCode, 202);
+    await engine.idle("test:" + name);
+  }
+  assert.equal(sessions.length, 12);
+  assert.equal(new Set(sessions).size, 3);
+  for (const session of sessions) {
+    assert.match(session ?? "", /^[0-9a-f-]{36}$/);
+    assert.notEqual(session, id);
+  }
 });
 
 test("two real connector sockets, deterministic Bash targeting and no device access via URL", async (t) => {
@@ -340,9 +368,11 @@ test("streaming, stop, user separation and crash recovery never re-dispatch unce
 });
 test("compaction failure keeps the original context, a retry starts prompt then handoff, full history survives", async (t) => {
   let attempt = 0;
+  const sessions = new Set<string | undefined>();
   const { engine } = await boot(
     t,
-    async ({ purpose, prompt }) => {
+    async ({ purpose, prompt, sessionId }) => {
+      sessions.add(sessionId);
       if (purpose === "summary") {
         if (!attempt++) throw Error("summary failure");
         assert.equal(pendingCalls(prompt).length, 0);
@@ -366,6 +396,7 @@ test("compaction failure keeps the original context, a retry starts prompt then 
   await engine.idle(owner);
   const saved = await state();
   assert.deepEqual(saved.slice(0, first.length), first);
+  assert.deepEqual([...sessions], [first[0].id]);
   const [cp] = context(saved);
   assert.equal(cp.kind, "checkpoint");
   assert.equal(cp.messages[0].content, cp.prompt);

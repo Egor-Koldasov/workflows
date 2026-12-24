@@ -25,6 +25,7 @@ export type Generate = (args: {
   tools: Tool[];
   signal: AbortSignal;
   purpose: "answer" | "summary";
+  sessionId?: string;
   delta?: (chunk: string) => void;
   maxOutputTokens?: number;
 }) => Promise<Generation>;
@@ -179,7 +180,15 @@ export function openai(
   token: () => string,
   transport: typeof fetch = fetch,
 ): Generate {
-  return async ({ prompt, tools, signal, purpose, delta, maxOutputTokens }) =>
+  return async ({
+    prompt,
+    tools,
+    signal,
+    purpose,
+    sessionId,
+    delta,
+    maxOutputTokens,
+  }) =>
     timed(
       "workflows.model.call",
       {
@@ -190,6 +199,9 @@ export function openai(
       async () => {
         const provider = createOpenAI({
           apiKey: token(),
+          // ChatGPT authorization derives Responses cache affinity from this
+          // header. A prompt_cache_key in the body does not select the session.
+          headers: sessionId ? { "session-id": sessionId } : undefined,
           baseURL: "https://api.openai.com/v1",
           fetch: http(transport),
         });
@@ -310,6 +322,7 @@ export function openai(
             "gen_ai.usage.input_tokens": usage.inputTokens.total,
             "gen_ai.usage.output_tokens": usage.outputTokens.total,
             "workflows.cache.read": usage.inputTokens.cacheRead,
+            "workflows.cache.write": usage.inputTokens.cacheWrite,
           },
         );
         return {
