@@ -17,6 +17,7 @@
     "dev": "concurrently -k -n api,web \"npm run api\" \"npm run web\"",
     "api": "npm run dev -w server",
     "web": "npm run dev -w frontend",
+    "eval": "node --env-file-if-exists=.env --import tsx server/evals/run.ts",
     "test": "npm test -w core && npm test -w server && npm test -w connector && npm test -w frontend",
     "connector": "npm run start -w connector",
     "realtime": "npm run start -w realtime",

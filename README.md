@@ -26,6 +26,10 @@ This is a private loopback lab with **no login**. Local clients can always open 
 
 Tests start a disposable local `mongod` from PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`. Set `TEST_CUA_DRIVER=1` to check the installed Cua catalog. Run `npm test -w realtime` for the independent voice CLI.
 
+## Agent evaluations
+
+See [the evaluation guide](server/evals/README.md) for stable-prefix checks, live cache measurements, simulated navigation rankings and self-visibility questions. Run `npm run eval -- run` for a deterministic prefix check. Live provider usage requires `--live`.
+
 ## Cache inspector
 
 With `npm run dev` running, open [Cache inspector](http://127.0.0.1:5173/cache) or use **Activity → Open cache inspector**. The inspector follows the same local user scope as the chat, including [test users](http://127.0.0.1:5173/cache?user=alice). It reads existing Homelab ClickHouse traces through the restricted sibling `../infra/telemetry/query.sh` helper. The API needs Docker Compose access and the running telemetry stack. It does not run the agent.
