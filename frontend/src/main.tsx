@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -16,6 +16,9 @@ import { Composer } from "./Composer.tsx";
 import "@fontsource-variable/dm-sans";
 import "./style.css";
 
+const CacheInspector = lazy(() =>
+  import("./CacheInspector.tsx").then((m) => ({ default: m.CacheInspector })),
+);
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1 } },
 });
@@ -237,6 +240,14 @@ function App() {
                   </dd>
                 </div>
               </dl>
+              <a
+                href={"/cache" + window.location.search}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "inherit" }}
+              >
+                Open cache inspector ↗
+              </a>
               <h2>Connected devices</h2>
               {status.isError ? (
                 <p>Device status unavailable.</p>
@@ -291,6 +302,10 @@ createRoot(document.getElementById("root")!).render(
         Invalid user. Set one ?user=alice value with up to 64 letters, digits,
         underscores or hyphens, starting with a letter or digit.
       </p>
+    ) : window.location.pathname === "/cache" ? (
+      <Suspense fallback="Loading inspector…">
+        <CacheInspector />
+      </Suspense>
     ) : (
       <App />
     )}

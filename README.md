@@ -26,6 +26,17 @@ This is a private loopback lab with **no login**. Local clients can always open 
 
 Tests start a disposable local `mongod` from PATH. Alternatively set `TEST_MONGODB_URI` in the shell to a test server where you can create and drop a randomly named database. Tests ignore the project's `.env`. Set `TEST_CUA_DRIVER=1` to check the installed Cua catalog. Run `npm test -w realtime` for the independent voice CLI.
 
+## Cache inspector
+
+With `npm run dev` running, open [Cache inspector](http://127.0.0.1:5173/cache) or use **Activity → Open cache inspector**. The inspector follows the same local user scope as the chat, including [test users](http://127.0.0.1:5173/cache?user=alice). It reads existing Homelab ClickHouse traces through the restricted sibling `../infra/telemetry/query.sh` helper. The API needs Docker Compose access and the running telemetry stack. It does not run the agent.
+
+- Select a provider attempt on the left. The baseline defaults to the immediately preceding recorded attempt for that user, including retries, summaries and tool follow-ups. **Compare with** can select another loaded request. **Load older requests** extends the list and search. Use **Refresh** to see new attempts.
+- The cache percentage is the provider's `usage.input_tokens_details.cached_tokens / usage.input_tokens` on the terminal Responses event. Zero is an explicit miss. A dash indicates an unavailable count or ratio. The selected baseline does not change this measure. The provider does not say which earlier request supplied cached tokens.
+- The strip compares ordered, redacted JSON input items by index. Light gray marks the common prefix, amber changed items, green additions, red removals and dark gray equal items after divergence. **First difference** jumps to the first differing item and reports the field and character where possible. Expand rows or use **JSON** for full recorded requests, including settings. Array indexes start at zero and character positions at one.
+- Log gaps, redacted values, omitted encrypted reasoning, and JSON parsing limit this comparison. It cannot identify the exact provider token boundary. Incomplete input or output events are flagged or unavailable. Treat this local view as sensitive. It can include conversations and tool data. User IDs are for testing, not authentication.
+
+Run `TEST_CACHE_SQL=1 npm test -w server` to include the read-only ClickHouse test with synthetic in-query data.
+
 ## OpenAI access
 
 The main API accepts `ACCESS_TOKEN` alone. To enable renewal, put the matching Workflows OAuth `CLIENT_ID` and `REFRESH_TOKEN` in the ignored root `.env`. Use one single-line assignment per key. Run one API process and avoid competing manual refreshes. Shell overrides that differ from the file disable automatic writes. The voice CLI and Notification Assistant have separate lifecycles.

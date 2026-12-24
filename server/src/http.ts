@@ -6,6 +6,7 @@ import { Journal } from "../../core/src/journal.ts";
 import type { Generate } from "../../core/src/model.ts";
 import { begin, event } from "../../core/src/telemetry.ts";
 import { Connections } from "./connections.ts";
+import { cacheTraces } from "./cache.ts";
 import { view } from "./view.ts";
 import { selectedUser } from "./user.ts";
 
@@ -108,10 +109,25 @@ export async function createApi(config: Config) {
     });
   });
   app.addHook("onSend", async (req, reply, payload) => {
+    // Preserve the response by reference. Re-logging the same historical
+    // request here would duplicate every screenshot on each inspection.
+    const attempt =
+      req.routeOptions.url === "/api/cache" && reply.statusCode === 200
+        ? (req.query as { attempt?: string }).attempt
+        : undefined;
     event("workflows.http.response", "API response body", {
       requestId: req.id,
       route: req.routeOptions.url,
-      body: payload,
+      body:
+        attempt && payload !== '{"request":null}'
+          ? {
+              request: {
+                source: "workflows.model.input",
+                attempt,
+                owner: owner(req),
+              },
+            }
+          : payload,
       status: reply.statusCode,
     });
     return payload;
@@ -128,6 +144,11 @@ export async function createApi(config: Config) {
       .send({
         error: status < 500 ? "Invalid request" : "Workflows unavailable",
       });
+  });
+  app.get("/api/cache", (req, reply) => {
+    if (req.headers["x-workflows-inspector"] !== "1")
+      return reply.code(403).send({ error: "Inspector header required" });
+    return cacheTraces(owner(req), req.query);
   });
   app.get("/api/devices", async (req) => {
     const id = owner(req);
